@@ -28,9 +28,10 @@ secrets/
 *.pem
 *.key
 
-# AI 模型（大文件）
-models/yolo/*.pt
-models/yolo/*.engine
+# AI 模型（大文件）— 一律不入库，版本由 models/registry.yaml 管理
+*.pt
+*.engine
+*.onnx
 models/vlm/
 !models/registry.yaml
 !models/yolo/.gitkeep
@@ -62,8 +63,6 @@ e2e/node_modules/
 # 本地数据库
 *.sqlite
 *.sqlite3
-packages/server/yolo11n.pt
-/yolo11n.pt
 
 # 动作识别评测产物（标注 CSV 需入 Git，缩略图与结果不需要）
 eval/results/

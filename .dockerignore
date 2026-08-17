@@ -1,0 +1,46 @@
+# 构建上下文为仓库根目录（为了复制 packages/shared），
+# 这里必须排除本地环境与数据目录，否则上下文会膨胀到数 GB。
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
+# Node
+node_modules/
+packages/web/dist/
+
+# 版本控制与编辑器
+.git/
+.github/
+.cursor/
+.learnings/
+.DS_Store
+
+# 运行时数据与产物
+data/
+logs/
+backups/
+models/
+eval/
+e2e/
+*.pt
+*.onnx
+*.engine
+
+# 密钥
+.env
+.env.*
+!.env.example
+secrets/
+*.pem
+*.key
+
+# 文档
+*.md
+docs/

@@ -9,11 +9,17 @@ from loguru import logger
 
 from src.api.websocket_live import broadcast_to_station
 from src.core.config import settings
+from src.core.protocol import UNKNOWN_ALERT_CODE, normalize_alert_code
 
 _mqtt_client: mqtt.Client | None = None
 _mqtt_thread: threading.Thread | None = None
+_stop_event = threading.Event()
 _station_cache: dict[str, int | None] = {}
 _STATION_CACHE_MAX = 200
+
+# 重连退避：首次 1s，失败后翻倍，上限 60s
+_RECONNECT_MIN_DELAY = 1.0
+_RECONNECT_MAX_DELAY = 60.0
 
 
 def _parse_topic(topic: str) -> tuple[str | None, str | None]:
@@ -36,11 +42,18 @@ async def _handle_alert(station_id: str, payload: dict) -> None:
 
     alert_id = None
     persisted = False
+    alert_type = normalize_alert_code(payload.get("alert_code"))
+    if alert_type == UNKNOWN_ALERT_CODE:
+        logger.warning(
+            "报警代码不在 shared.AlertCode 中，按 UNKNOWN 入库: station={} raw={}",
+            station_id,
+            payload.get("alert_code"),
+        )
     try:
         async with async_session_factory() as session:
             alert = AlertEvent(
                 station_code=station_id,
-                alert_type=payload.get("alert_code", "UNKNOWN"),
+                alert_type=alert_type,
                 severity=payload.get("severity", "WARN"),
                 message=payload.get("message", ""),
                 step_index=payload.get("step_index", 0),
@@ -92,7 +105,7 @@ async def _handle_alert(station_id: str, payload: dict) -> None:
             "persisted": True,
             "alert": {
                 "id": alert_id,
-                "alert_type": payload.get("alert_code", "UNKNOWN"),
+                "alert_type": alert_type,
                 "severity": payload.get("severity", "WARN"),
                 "message": payload.get("message", ""),
                 "step_index": payload.get("step_index", 0),
@@ -152,8 +165,9 @@ async def _validate_station(station_id: str) -> bool:
             _station_cache[station_id] = row
             return row is not None
     except Exception as e:
-        logger.warning("校验 station_id 异常: {} — {}", station_id, e)
-        return True
+        # fail-closed：数据库不可用时宁可丢弃，也不放行未经校验的工位消息
+        logger.warning("校验 station_id 异常，按未注册处理: {} — {}", station_id, e)
+        return False
 
 
 async def _resolve_ws_station_ids(station_id: str) -> list[str]:
@@ -212,13 +226,18 @@ async def _dispatch_message(station_id: str, event_kind: str, payload: dict) -> 
         await broadcast_to_station(ws_id, msg)
 
 
-def _run_mqtt_loop(loop: asyncio.AbstractEventLoop) -> None:
+def _build_client(loop: asyncio.AbstractEventLoop) -> mqtt.Client:
     def on_connect(client, userdata, flags, reason_code, properties=None):
         if reason_code == 0:
             client.subscribe(f"{settings.MQTT_TOPIC_PREFIX}/+/#")
             logger.info("MQTT 已订阅 {}/+/#", settings.MQTT_TOPIC_PREFIX)
         else:
-            logger.error("MQTT 连接失败: {}", reason_code)
+            logger.error("MQTT 连接被拒绝: {}", reason_code)
+
+    def on_disconnect(client, userdata, disconnect_flags, reason_code, properties=None):
+        if _stop_event.is_set():
+            return
+        logger.warning("MQTT 连接断开（reason={}），将自动重连", reason_code)
 
     def on_message(client, userdata, msg):
         try:
@@ -232,26 +251,59 @@ def _run_mqtt_loop(loop: asyncio.AbstractEventLoop) -> None:
             _dispatch_message(station_id, event_kind, payload), loop,
         )
 
-    global _mqtt_client
-
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
     client.on_connect = on_connect
+    client.on_disconnect = on_disconnect
     client.on_message = on_message
+    # 连接建立过一次后由 paho 内部自动重连；此处约束其退避区间
+    client.reconnect_delay_set(min_delay=int(_RECONNECT_MIN_DELAY), max_delay=int(_RECONNECT_MAX_DELAY))
     if settings.MQTT_USERNAME and settings.MQTT_PASSWORD:
         client.username_pw_set(settings.MQTT_USERNAME, settings.MQTT_PASSWORD)
-    _mqtt_client = client
-    try:
-        client.connect(settings.MQTT_BROKER_HOST, settings.MQTT_BROKER_PORT, 60)
-        client.loop_forever()
-    except Exception as e:
-        logger.error("MQTT 连接异常: {}，消费者线程退出", e)
-    finally:
-        _mqtt_client = None
+    return client
+
+
+def _run_mqtt_loop(loop: asyncio.AbstractEventLoop) -> None:
+    """维持 MQTT 消费，断线后按指数退避无限重连，直到收到停止信号。
+
+    paho 的 ``loop_forever`` 只在首次连接成功后才会自动重连，首次 ``connect``
+    抛异常会让线程直接退出 —— 那会导致服务端静默停止接收边缘数据，
+    因此这里在外层再包一圈退避重试。
+    """
+    global _mqtt_client
+
+    delay = _RECONNECT_MIN_DELAY
+    while not _stop_event.is_set():
+        client = _build_client(loop)
+        _mqtt_client = client
+        try:
+            client.connect(settings.MQTT_BROKER_HOST, settings.MQTT_BROKER_PORT, 60)
+            delay = _RECONNECT_MIN_DELAY
+            client.loop_forever()
+        except Exception as e:
+            logger.error(
+                "MQTT 连接异常: {}，{:.1f}s 后重试 {}:{}",
+                e,
+                delay,
+                settings.MQTT_BROKER_HOST,
+                settings.MQTT_BROKER_PORT,
+            )
+        finally:
+            _mqtt_client = None
+
+        if _stop_event.is_set():
+            break
+        # 被 stop 打断时 wait 立即返回，不必等满退避时间
+        if _stop_event.wait(timeout=delay):
+            break
+        delay = min(delay * 2, _RECONNECT_MAX_DELAY)
+
+    logger.info("MQTT 消费者线程已退出")
 
 
 def start_mqtt_consumer_in_thread() -> threading.Thread:
     global _mqtt_thread
 
+    _stop_event.clear()
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
@@ -264,9 +316,10 @@ def start_mqtt_consumer_in_thread() -> threading.Thread:
 
 
 def stop_mqtt_consumer() -> None:
-    """断开 MQTT，使 loop_forever 退出并结束消费者线程。"""
-    global _mqtt_client, _mqtt_thread
+    """置停止标志并断开 MQTT，使重连循环退出。"""
+    global _mqtt_thread
 
+    _stop_event.set()
     c = _mqtt_client
     if c is not None:
         try:

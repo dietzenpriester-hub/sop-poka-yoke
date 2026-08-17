@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { alertApi, type AlertItem, type AlertStats } from "@/api/alert";
+import { alertApi, type AlertCodeItem, type AlertItem, type AlertStats } from "@/api/alert";
 import { parseErrorMsg } from "@/utils/httpError";
 import { formatDateTime } from "@/utils/date";
 import { severityTagType } from "@/utils/severity";
@@ -9,6 +9,7 @@ import { downloadExcel } from "@/utils/export";
 
 const alerts = ref<AlertItem[]>([]);
 const stats = ref<AlertStats>({ total: 0, unacknowledged: 0, by_severity: {} });
+const alertCodes = ref<AlertCodeItem[]>([]);
 const loading = ref(false);
 const selectedIds = ref<number[]>([]);
 
@@ -47,6 +48,15 @@ async function loadStats() {
     stats.value = data;
   } catch (e: unknown) {
     ElMessage.warning(parseErrorMsg(e, "统计数据加载失败"));
+  }
+}
+
+async function loadAlertCodes() {
+  try {
+    const { data } = await alertApi.codes();
+    alertCodes.value = data.items;
+  } catch (e: unknown) {
+    ElMessage.warning(parseErrorMsg(e, "报警类型字典加载失败"));
   }
 }
 
@@ -111,6 +121,7 @@ function handleReset() {
 onMounted(() => {
   loadAlerts();
   loadStats();
+  loadAlertCodes();
   refreshTimer = setInterval(() => {
     loadAlerts();
     loadStats();
@@ -184,17 +195,13 @@ onUnmounted(() => {
           </el-select>
         </el-form-item>
         <el-form-item label="报警类型">
-          <el-select v-model="filters.alert_type" clearable placeholder="全部" style="width: 140px">
-            <el-option label="E001 步骤顺序" value="E001" />
-            <el-option label="E002 步骤超时" value="E002" />
-            <el-option label="E003 物料不匹配" value="E003" />
-            <el-option label="E004 完工检验" value="E004" />
-            <el-option label="W001 跳步警告" value="W001" />
-            <el-option label="W002 低置信度" value="W002" />
-            <el-option label="I001 人工放行" value="I001" />
-            <el-option label="I002 工单完成" value="I002" />
-            <el-option label="C001 系统离线" value="C001" />
-            <el-option label="C002 GPU过热" value="C002" />
+          <el-select v-model="filters.alert_type" clearable placeholder="全部" style="width: 200px">
+            <el-option
+              v-for="item in alertCodes"
+              :key="item.code"
+              :label="`${item.code} ${item.description}`"
+              :value="item.code"
+            />
           </el-select>
         </el-form-item>
         <el-form-item label="状态">

@@ -6,6 +6,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_db
+from src.core.protocol import alert_code_catalog, normalize_alert_code
 from src.core.security import get_current_user
 from src.models.alert import AlertEvent
 from src.schemas.alert import AlertCreate, AlertResponse, AlertStats
@@ -90,6 +91,12 @@ async def alert_stats(
     )
 
 
+@router.get("/codes")
+async def list_alert_codes(_: dict = Depends(get_current_user)):
+    """报警代码目录，来源于 shared.AlertCode，供前端渲染筛选项。"""
+    return {"items": alert_code_catalog()}
+
+
 @router.post("/", response_model=AlertResponse, status_code=201)
 async def create_alert(
     data: AlertCreate,
@@ -97,7 +104,9 @@ async def create_alert(
     _: dict = Depends(get_current_user),
 ):
     """手动创建报警（通常由边缘端通过 MQTT 自动创建）。"""
-    alert = AlertEvent(**data.model_dump())
+    payload = data.model_dump()
+    payload["alert_type"] = normalize_alert_code(payload.get("alert_type"))
+    alert = AlertEvent(**payload)
     db.add(alert)
     await db.commit()
     await db.refresh(alert)

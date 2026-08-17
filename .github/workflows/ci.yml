@@ -110,8 +110,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 上下文为仓库根目录，镜像需包含 packages/shared 协议包
       - name: 构建 Server 镜像
-        run: docker build -t sop-server:ci ./packages/server
+        run: docker build -f packages/server/Dockerfile -t sop-server:ci .
 
       - name: 构建 Web 镜像
         run: docker build -t sop-web:ci ./packages/web

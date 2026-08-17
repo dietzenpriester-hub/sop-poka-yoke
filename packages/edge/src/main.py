@@ -32,6 +32,7 @@ from src.engine.state_machine import SOPStateMachine, SOPStatus
 from src.engine.vlm_gate import VLMTriggerGate
 from src.inference.frame_policy import select_frames_for_step
 from src.inference.yolo_detector import ObjectTracker, YOLODetector
+from src.protocol import AlertCode
 from src.storage.sqlite_store import SQLiteStore
 
 # 项目根目录：sop-poka-yoke/packages/edge/src/main.py → parents[2] = sop-poka-yoke/packages/edge
@@ -48,8 +49,7 @@ def _load_sop_template(template_id: int | str | None = None) -> dict:
     import requests
 
     api_base = os.environ.get("SOP_API_BASE", "http://localhost:8000")
-    edge_secret = os.environ.get("SOP_EDGE_SECRET", "sop-edge-internal-secret")
-    headers = {"X-Edge-Secret": edge_secret}
+    headers = {"X-Edge-Secret": _get_edge_secret()}
 
     tid = str(template_id) if template_id else os.environ.get("SOP_TEMPLATE_ID", "")
 
@@ -252,14 +252,30 @@ class _VLMWorker:
 _DEFAULT_EDGE_SECRET = "sop-edge-internal-secret"
 
 
+def _is_production() -> bool:
+    return os.environ.get("SOP_ENV", "").lower() == "production"
+
+
+def _get_edge_secret() -> str:
+    """读取边缘端共享密钥。生产环境未配置时直接终止，避免用占位密钥上线。"""
+    secret = os.environ.get("SOP_EDGE_SECRET", "").strip()
+    if secret and secret != _DEFAULT_EDGE_SECRET:
+        return secret
+    if _is_production():
+        raise RuntimeError(
+            "生产环境必须设置 SOP_EDGE_SECRET（不能沿用默认占位值），请配置后重新启动边缘端"
+        )
+    return secret or _DEFAULT_EDGE_SECRET
+
+
 def main() -> None:
     data_dir = REPO_ROOT / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
     log_dir = REPO_ROOT / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
 
-    if os.environ.get("SOP_EDGE_SECRET", _DEFAULT_EDGE_SECRET) == _DEFAULT_EDGE_SECRET:
-        logger.warning("⚠ SOP_EDGE_SECRET 使用默认值，生产环境请务必设置自定义密钥！")
+    if _get_edge_secret() == _DEFAULT_EDGE_SECRET:
+        logger.warning("SOP_EDGE_SECRET 使用默认占位值（生产环境将拒绝启动）")
     logger.add(
         str(log_dir / "edge_{time}.log"),
         rotation="100 MB",
@@ -474,8 +490,7 @@ def main() -> None:
         import requests as _req
 
         api_base = os.environ.get("SOP_API_BASE", "http://localhost:8000")
-        edge_secret = os.environ.get("SOP_EDGE_SECRET", "sop-edge-internal-secret")
-        headers = {"X-Edge-Secret": edge_secret}
+        headers = {"X-Edge-Secret": _get_edge_secret()}
         url = f"{api_base}/api/edge/workorders/active"
         while True:
             time.sleep(5)
@@ -600,8 +615,8 @@ def main() -> None:
                     alerter.alert_error()
                     send_alert(
                         {
-                            "alert_code": "STEP_TIMEOUT",
-                            "severity": "ERROR",
+                            "alert_code": AlertCode.STEP_TIMEOUT.value,
+                            "severity": AlertCode.STEP_TIMEOUT.default_severity,
                             "message": f"步骤超时: {timeout_evt}",
                             "step_index": fsm.current_step_index,
                         }
@@ -616,8 +631,8 @@ def main() -> None:
                     logger.info("步骤节拍超过建议时长（不停线）: {}", timeout_evt.get("message"))
                     send_alert(
                         {
-                            "alert_code": "STEP_CYCLE_WARN",
-                            "severity": "INFO",
+                            "alert_code": AlertCode.STEP_CYCLE_WARN.value,
+                            "severity": AlertCode.STEP_CYCLE_WARN.default_severity,
                             "message": str(timeout_evt.get("message", "")),
                             "step_index": tidx,
                         }
@@ -881,8 +896,8 @@ def main() -> None:
                 recorder.trigger_save("STEP_NG", fsm.work_order_sn or "", fsm.current_step_index)
                 send_alert(
                     {
-                        "alert_code": "STEP_NG",
-                        "severity": "ERROR",
+                        "alert_code": AlertCode.STEP_NG.value,
+                        "severity": AlertCode.STEP_NG.default_severity,
                         "message": f"步骤 NG: {result}",
                         "step_index": fsm.current_step_index,
                     }
