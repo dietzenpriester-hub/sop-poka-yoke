@@ -1,13 +1,14 @@
 """视频回放：查询步骤/报警关联的视频片段，生成 MinIO 预签名 URL。"""
 
-import re
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.core.config import settings
 from src.core.database import get_db
+from src.core.protocol import CommandAuthError, issue_ticket
 from src.core.security import get_current_user
 from src.models.alert import AlertEvent
 from src.models.workorder import StepRecord, WorkOrder
@@ -15,26 +16,32 @@ from src.services.storage_service import get_storage_service
 
 router = APIRouter()
 
-_CLIP_ALLOWED_PREFIXES = ("sop-videos/", "sop-learning/")
-_CLIP_SAFE_RELATIVE = re.compile(r"^[a-zA-Z0-9_.\-/]+$")
+_STREAM_TICKET_SCOPE = "mjpeg-stream"
+_STREAM_TICKET_TTL_SECONDS = 300.0
 
 
-def _validate_clip_object_name(object_name: str) -> None:
-    """限制预签名 URL 仅能访问允许的 object key，防止路径遍历。"""
-    if not object_name or not object_name.strip():
+async def _assert_clip_is_referenced(object_name: str, db: AsyncSession) -> None:
+    """只为数据库中真实存在的视频/快照记录签名。
+
+    仅靠「路径看起来安全」不足以授权：应用持有的 MinIO 凭据可以访问同实例的
+    全部 bucket，攻击者猜到对象键即可读取备份、模型等无关对象。因此这里改为
+    要求 object_name 必须被某条步骤记录或报警记录引用。
+    """
+    name = (object_name or "").strip()
+    if not name:
         raise HTTPException(status_code=400, detail="object_name 不能为空")
-    name = object_name.strip()
-    if ".." in name:
-        raise HTTPException(status_code=400, detail="非法路径")
-    if name.startswith(("/", "\\")):
-        raise HTTPException(status_code=400, detail="不允许绝对路径")
-    if len(name) > 1 and name[1] == ":":
-        raise HTTPException(status_code=400, detail="不允许绝对路径")
-    if any(name.startswith(p) for p in _CLIP_ALLOWED_PREFIXES):
+
+    step_q = select(StepRecord.id).where(
+        or_(StepRecord.video_url == name, StepRecord.snapshot_url == name)
+    ).limit(1)
+    if (await db.execute(step_q)).first():
         return
-    if _CLIP_SAFE_RELATIVE.fullmatch(name):
+
+    alert_q = select(AlertEvent.id).where(AlertEvent.video_url == name).limit(1)
+    if (await db.execute(alert_q)).first():
         return
-    raise HTTPException(status_code=400, detail="object_name 格式不允许")
+
+    raise HTTPException(status_code=404, detail="视频文件不存在")
 
 
 @router.get("/clips")
@@ -134,12 +141,31 @@ async def list_clips(
 @router.get("/clip-url")
 async def get_clip_url(
     object_name: str,
+    db: AsyncSession = Depends(get_db),
     _: dict = Depends(get_current_user),
 ):
     """获取单个视频的预签名播放 URL。"""
-    _validate_clip_object_name(object_name)
+    await _assert_clip_is_referenced(object_name, db)
     storage = get_storage_service()
     url = storage.get_video_url(object_name)
     if not url:
         raise HTTPException(status_code=404, detail="视频文件不存在")
     return {"url": url}
+
+
+@router.get("/stream-ticket")
+async def get_stream_ticket(_: dict = Depends(get_current_user)):
+    """签发边缘端 MJPEG 取流的短时票据。
+
+    浏览器 ``<img>`` 无法携带 Authorization 头，因此实时画面改为
+    「先登录换票 → 取流时带票」，边缘端用同一份 SOP_EDGE_SECRET 校验。
+    """
+    try:
+        ticket = issue_ticket(
+            settings.EDGE_SECRET,
+            _STREAM_TICKET_SCOPE,
+            ttl_seconds=_STREAM_TICKET_TTL_SECONDS,
+        )
+    except CommandAuthError as e:
+        raise HTTPException(status_code=503, detail=f"取流票据签发失败：{e}") from e
+    return {"ticket": ticket, "expires_in": int(_STREAM_TICKET_TTL_SECONDS)}

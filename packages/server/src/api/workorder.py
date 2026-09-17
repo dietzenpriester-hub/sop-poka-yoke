@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import settings
 from src.core.database import get_db
+from src.core.protocol import sign_command
 from src.core.security import get_current_user, require_admin
 from src.models.station import Station
 from src.models.workorder import WorkOrder
@@ -36,11 +37,12 @@ async def _publish_start_workorder(db: AsyncSession, wo: WorkOrder) -> str | Non
         return edge_id
 
     topic = f"{settings.MQTT_TOPIC_PREFIX}/{edge_id}/command"
-    payload = json.dumps({
+    # 边缘端只执行带 SOP_EDGE_SECRET 签名且未过期的命令，未签名报文会被丢弃。
+    payload = json.dumps(sign_command(settings.EDGE_SECRET, {
         "command": "start_workorder",
         "work_order_sn": wo.sn,
         "sop_template_id": wo.sop_template_id,
-    })
+    }))
     _mqtt_client.publish(topic, payload)
     logger.info("已向边缘端 {} 发送 start_workorder: sn={}, template_id={}", edge_id, wo.sn, wo.sop_template_id)
     return edge_id

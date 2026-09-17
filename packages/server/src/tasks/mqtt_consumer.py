@@ -259,6 +259,10 @@ def _build_client(loop: asyncio.AbstractEventLoop) -> mqtt.Client:
     client.reconnect_delay_set(min_delay=int(_RECONNECT_MIN_DELAY), max_delay=int(_RECONNECT_MAX_DELAY))
     if settings.MQTT_USERNAME and settings.MQTT_PASSWORD:
         client.username_pw_set(settings.MQTT_USERNAME, settings.MQTT_PASSWORD)
+    if settings.MQTT_TLS:
+        # 未指定 CA 时使用系统信任库；内网自签证书必须显式提供 SOP_MQTT_TLS_CA。
+        client.tls_set(ca_certs=settings.MQTT_TLS_CA or None)
+        logger.info("MQTT 已启用 TLS (ca={})", settings.MQTT_TLS_CA or "system")
     return client
 
 

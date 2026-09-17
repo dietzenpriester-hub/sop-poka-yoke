@@ -46,7 +46,10 @@ services:
       - "127.0.0.1:1883:1883"
       - "127.0.0.1:9883:9883"
     volumes:
-      - ./deploy/mosquitto.conf:/mosquitto/config/mosquitto.conf
+      # 生产环境在 .env 中设置 MOSQUITTO_CONF=./deploy/mosquitto.prod.conf，
+      # 并把 passwd / acl / certs 放入 ./deploy/mosquitto/ 后一并挂载。
+      - ${MOSQUITTO_CONF:-./deploy/mosquitto.conf}:/mosquitto/config/mosquitto.conf:ro
+      - ./deploy/mosquitto:/mosquitto/config/extra:ro
     healthcheck:
       test: ["CMD-SHELL", "mosquitto_sub -t '$$SYS/#' -C 1 -W 3 || exit 1"]
       interval: 30s

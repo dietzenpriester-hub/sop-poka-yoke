@@ -29,4 +29,8 @@ export const replayApi = {
 
   getClipUrl: (objectName: string) =>
     api.get<{ url: string }>("/replay/clip-url", { params: { object_name: objectName } }),
+
+  /** 换取边缘端 MJPEG 取流票据：<img> 无法携带 Authorization 头。 */
+  getStreamTicket: () =>
+    api.get<{ ticket: string; expires_in: number }>("/replay/stream-ticket"),
 };

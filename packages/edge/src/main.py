@@ -34,7 +34,7 @@ from src.engine.state_machine import SOPStateMachine, SOPStatus
 from src.engine.vlm_gate import VLMTriggerGate
 from src.inference.frame_policy import select_frames_for_step
 from src.inference.yolo_detector import create_detector
-from src.protocol import AlertCode
+from src.protocol import AlertCode, CommandAuthError, ReplayGuard, verify_command
 from src.storage.sqlite_store import SQLiteStore
 from src.tracking.byte_tracker import ByteTrackLite
 
@@ -378,7 +378,19 @@ def main() -> None:
 
     mjpeg_port = int(os.environ.get("SOP_MJPEG_PORT", "8766"))
     mjpeg_fps = int(os.environ.get("SOP_MJPEG_FPS", "30"))
-    mjpeg = MJPEGServer(port=mjpeg_port, max_fps=mjpeg_fps, jpeg_quality=85, max_dim=1280)
+    # 默认只监听回环：产线画面必须经服务端/Nginx 鉴权后转发，
+    # 需要跨主机取流时显式设置 SOP_MJPEG_HOST，并自行限制来源网段。
+    mjpeg_host = os.environ.get("SOP_MJPEG_HOST", "127.0.0.1")
+    mjpeg = MJPEGServer(
+        host=mjpeg_host,
+        port=mjpeg_port,
+        max_fps=mjpeg_fps,
+        jpeg_quality=85,
+        max_dim=1280,
+        secret=_get_edge_secret(),
+        max_clients=int(os.environ.get("SOP_MJPEG_MAX_CLIENTS", "4")),
+        allow_origin=os.environ.get("SOP_MJPEG_ALLOW_ORIGIN", ""),
+    )
     mjpeg.start()
 
     import uuid
@@ -641,7 +653,22 @@ def main() -> None:
     logger.info("工单轮询线程已启动（间隔 5s，工位={}）", station_id)
 
     # 订阅 MQTT override/reset/start_workorder 指令
+    #
+    # Broker 的账号与 ACL 只能证明连接来自某个账号，无法证明命令由服务端签发，
+    # 录制下来的报文也可以重放。因此控制面命令必须带 SOP_EDGE_SECRET 的 HMAC 签名，
+    # 并通过 command_id 拒绝重放；校验失败按安全事件记录并丢弃。
+    command_guard = ReplayGuard()
+
     def _on_mqtt_command(payload: dict):
+        try:
+            verify_command(_get_edge_secret(), payload, guard=command_guard)
+        except CommandAuthError as e:
+            logger.error(
+                "拒绝未通过认证的 MQTT 命令: command={} reason={}",
+                payload.get("command", "unknown"),
+                e,
+            )
+            return
         cmd = payload.get("command", "")
         if cmd == "start_workorder":
             sn = payload.get("work_order_sn", "")

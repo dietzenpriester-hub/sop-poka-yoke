@@ -30,7 +30,8 @@ class MQTTClient:
             self._client.username_pw_set(username, password)
         use_tls = os.environ.get("SOP_MQTT_TLS", "0") == "1"
         if use_tls:
-            self._client.tls_set()
+            # 内网自签证书必须通过 SOP_MQTT_TLS_CA 显式提供 CA，否则校验必然失败。
+            self._client.tls_set(ca_certs=os.environ.get("SOP_MQTT_TLS_CA", "") or None)
         self._client.connect(self.broker, self.port, MQTT_KEEPALIVE_SEC)
         self._client.loop_start()
         logger.info("MQTT 已连接: {}:{} (TLS={})", self.broker, self.port, use_tls)

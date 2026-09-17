@@ -16,6 +16,7 @@ import {
 import { stationApi, type StationItem } from "@/api/station";
 import { workorderApi, type WorkOrderItem } from "@/api/workorder";
 import { sopApi, type SOPTemplate } from "@/api/sop";
+import { replayApi } from "@/api/replay";
 import { useStationWebSocket } from "@/composables/useWebSocket";
 import { parseErrorMsg } from "@/utils/httpError";
 
@@ -69,6 +70,12 @@ const newWorkorderSn = ref("");
 const selectedTemplateId = ref<number | null>(null);
 
 const snapshotSrc = ref("");
+// 边缘端 MJPEG 需要短时票据；票据 5 分钟过期，按 4 分钟提前续签。
+const streamTicket = ref("");
+let streamTicketTimer: number | undefined;
+const streamSrc = computed(() =>
+  streamTicket.value ? `/mjpeg/stream?ticket=${encodeURIComponent(streamTicket.value)}` : "",
+);
 const sopStatus = ref<SopStatus | null>(null);
 const detectionCount = ref(0);
 const yoloObjects = ref<string[]>([]);
@@ -286,6 +293,27 @@ async function createAndBindWorkorder(showMessage = true): Promise<WorkOrderItem
   }
 }
 
+async function refreshStreamTicket() {
+  try {
+    const { data } = await replayApi.getStreamTicket();
+    streamTicket.value = data.ticket;
+    const renewAfterMs = Math.max((data.expires_in - 60) * 1000, 30_000);
+    window.clearTimeout(streamTicketTimer);
+    streamTicketTimer = window.setTimeout(() => {
+      if (monitoring.value) void refreshStreamTicket();
+    }, renewAfterMs);
+  } catch (e: unknown) {
+    streamTicket.value = "";
+    addEvent("warning", parseErrorMsg(e, "获取实时画面票据失败"));
+  }
+}
+
+function releaseStreamTicket() {
+  window.clearTimeout(streamTicketTimer);
+  streamTicketTimer = undefined;
+  streamTicket.value = "";
+}
+
 async function startMonitoring() {
   const station = selectedStation.value;
   if (!station) {
@@ -311,6 +339,7 @@ async function startMonitoring() {
     }
     resetMonitorState();
     monitoring.value = true;
+    await refreshStreamTicket();
     addEvent("success", `${createdNow ? "创建并绑定" : "绑定"}工单 ${wo.sn}`);
     addEvent("info", `开始监控工位 ${station.edge_device_id || station.id}`);
   } catch (e: unknown) {
@@ -322,6 +351,7 @@ async function startMonitoring() {
 
 function stopMonitoring() {
   monitoring.value = false;
+  releaseStreamTicket();
   addEvent("info", "停止监控");
 }
 
@@ -387,6 +417,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   monitoring.value = false;
+  releaseStreamTicket();
 });
 </script>
 
@@ -524,8 +555,8 @@ onUnmounted(() => {
             </template>
             <div class="video-container">
               <img
-                v-if="monitoring"
-                :src="'/mjpeg/stream'"
+                v-if="monitoring && streamSrc"
+                :src="streamSrc"
                 class="snapshot-img"
                 style="transform: scaleX(-1)"
                 alt="MJPEG 实时视频"

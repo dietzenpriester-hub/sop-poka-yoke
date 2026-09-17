@@ -28,6 +28,10 @@ secrets/
 *.pem
 *.key
 
+# MQTT Broker 凭据与证书（模板 mosquitto.acl.example 仍入库）
+deploy/mosquitto/*
+!deploy/mosquitto/.gitkeep
+
 # AI 模型（大文件）— 一律不入库，版本由 models/registry.yaml 管理
 *.pt
 *.engine

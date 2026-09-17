@@ -4,8 +4,13 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 
+# 工单号会流向边缘端并参与录像/快照文件名拼接，必须按白名单收紧，
+# 否则 `../` 之类的值可以让 Edge 在录像目录之外创建文件。
+WORKORDER_SN_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+
+
 class WorkOrderCreate(BaseModel):
-    sn: str = Field(..., max_length=100)
+    sn: str = Field(..., max_length=64, pattern=WORKORDER_SN_PATTERN)
     station_id: int | None = None
     sop_template_id: int | None = None
     status: Literal["running", "done"] = "running"

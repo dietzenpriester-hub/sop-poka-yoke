@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     MQTT_TOPIC_PREFIX: str = "sop"
     MQTT_USERNAME: str = ""
     MQTT_PASSWORD: str = ""
+    MQTT_TLS: bool = False
+    MQTT_TLS_CA: str = ""
 
     MINIO_ENDPOINT: str = "localhost:9000"
     MINIO_ACCESS_KEY: str = DEFAULT_MINIO_ACCESS_KEY

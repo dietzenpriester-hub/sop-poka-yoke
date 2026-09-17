@@ -404,30 +404,71 @@ server {
 }
 ```
 
-### 7.2 MQTT 安全
+### 7.2 MQTT 安全（控制面，上线前必做）
+
+MQTT 是防呆系统的控制面：边缘端会执行经此下发的 `override`、`reset` 和
+`start_workorder`。匿名明文 Broker 等于允许同网段设备远程放行 NG、复位停线状态
+并伪造生产记录，因此账号、ACL、TLS 三项缺一不可。
 
 ```bash
-# 1. 生成密码文件
-docker compose exec mqtt mosquitto_passwd -c /mosquitto/config/passwd sop_mqtt_user
-# 输入密码
+# 1. 生成每个客户端独立的账号（服务端一个，每台边缘设备一个）
+mkdir -p deploy/mosquitto/certs
+docker run --rm -v "$PWD/deploy/mosquitto:/cfg" eclipse-mosquitto:2.0.18 \
+  mosquitto_passwd -c -b /cfg/passwd sop_server '<服务端密码>'
+docker run --rm -v "$PWD/deploy/mosquitto:/cfg" eclipse-mosquitto:2.0.18 \
+  mosquitto_passwd -b /cfg/passwd sop_edge_ST-01 '<ST-01 密码>'
 
-# 2. 修改 deploy/mosquitto.conf
-#    取消注释 allow_anonymous false 和 password_file 行
+# 2. 按工位配置 ACL（禁止任何账号使用 topic readwrite sop/#）
+cp deploy/mosquitto.acl.example deploy/mosquitto/acl
 
-# 3. 更新 .env
-SOP_MQTT_USERNAME=sop_mqtt_user
-SOP_MQTT_PASSWORD=<mqtt密码>
+# 3. 放置证书（内网可用企业 CA 自签）
+#    deploy/mosquitto/certs/{ca.crt,server.crt,server.key}
 
-# 4. 重启
-docker compose restart mqtt
+# 4. 切换到生产 Broker 配置：仅开 8883 TLS，不再监听明文 1883
+echo 'MOSQUITTO_CONF=./deploy/mosquitto.prod.conf' >> .env
+
+# 5. 服务端与边缘端都启用 TLS 和账号
+#    .env（服务端）
+SOP_MQTT_USERNAME=sop_server
+SOP_MQTT_PASSWORD=<服务端密码>
+SOP_MQTT_BROKER_PORT=8883
+SOP_MQTT_TLS=1
+SOP_MQTT_TLS_CA=/path/to/ca.crt
+
+# 6. 重启
+docker compose up -d mqtt server
 ```
 
-### 7.3 端口安全
+**命令签名（已内置，无需额外部署）**：账号与 ACL 只能证明「连接来自某个账号」，
+无法防止凭据泄露后的伪造，也挡不住报文重放。因此服务端下发命令时会用
+`SOP_EDGE_SECRET` 做 HMAC-SHA256 签名并附带 `command_id` / `expires_at`，
+边缘端校验签名、时效与 nonce 后才执行，**未签名或重放的命令一律丢弃并记为安全事件**。
+这要求服务端与所有边缘设备配置**同一个** `SOP_EDGE_SECRET`。
+
+### 7.3 实时画面（MJPEG）访问控制
+
+边缘端 MJPEG 服务默认只监听 `127.0.0.1`，且 `/stream` 与 `/snapshot` 都要求携带
+服务端签发的短时票据（查询参数 `?ticket=` 或 `X-Stream-Ticket` 头）。前端在开始监控时
+自动调用 `GET /api/replay/stream-ticket` 换票并按 4 分钟续签，未登录用户拿不到票据。
+
+```bash
+# 边缘端 .env
+SOP_EDGE_SECRET=<与服务端完全一致的密钥>
+# 需要被 Web/Nginx 跨主机取流时才放开监听地址，并用防火墙限制来源网段
+SOP_MJPEG_HOST=0.0.0.0
+SOP_MJPEG_MAX_CLIENTS=4
+# 仅在确有跨域需求时填写具体源，留空表示不下发 CORS 头
+SOP_MJPEG_ALLOW_ORIGIN=
+```
+
+未设置 `SOP_EDGE_SECRET` 时，MJPEG 会拒绝**全部**取流请求（拒绝静默开放）。
+
+### 7.4 端口安全
 
 生产环境中，`docker-compose.yml` 已将所有端口绑定到 `127.0.0.1`。
 如果从外部访问，通过宿主机 Nginx 反向代理暴露，而不是直接开放端口。
 
-### 7.4 数据库备份
+### 7.5 数据库备份
 
 ```bash
 # 创建备份脚本

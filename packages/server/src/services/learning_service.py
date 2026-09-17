@@ -234,6 +234,9 @@ class LearningService:
             product_model=task.product_model,
             steps=template_steps,
             description=f"AI 辅助学习 + 人工复核生成（任务 {task_id[:8]}...）",
+            # 学习产物一律以未激活状态落库，必须由管理员在 SOP 配置页显式启用，
+            # 否则 Edge 会在无人审批的情况下把它当作生产判定依据。
+            is_active=False,
         )
         db.add(template)
         await db.flush()

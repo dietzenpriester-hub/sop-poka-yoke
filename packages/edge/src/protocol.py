@@ -28,5 +28,18 @@ def _ensure_shared_importable() -> None:
 _ensure_shared_importable()
 
 from shared.alert_codes import AlertCode, normalize_alert_code  # noqa: E402
+from shared.command_auth import (  # noqa: E402
+    CommandAuthError,
+    ReplayGuard,
+    verify_command,
+    verify_ticket,
+)
 
-__all__ = ["AlertCode", "normalize_alert_code"]
+__all__ = [
+    "AlertCode",
+    "CommandAuthError",
+    "ReplayGuard",
+    "normalize_alert_code",
+    "verify_command",
+    "verify_ticket",
+]

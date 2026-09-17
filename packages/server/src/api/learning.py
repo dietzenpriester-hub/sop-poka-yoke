@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import settings
 from src.core.database import get_db
-from src.core.security import get_current_user
+from src.core.security import get_current_user, require_admin
 from src.schemas.learning import (
     LearningTaskListResponse,
     LearningTaskResponse,
@@ -114,7 +114,7 @@ async def update_steps(
     task_id: str,
     body: StepsUpdateRequest,
     db: AsyncSession = Depends(get_db),
-    _: dict = Depends(get_current_user),
+    _: dict = Depends(require_admin),
 ):
     try:
         task = await _service.update_steps(task_id, [s.model_dump() for s in body.steps], db)
@@ -127,7 +127,7 @@ async def update_steps(
 async def confirm_task(
     task_id: str,
     db: AsyncSession = Depends(get_db),
-    _: dict = Depends(get_current_user),
+    _: dict = Depends(require_admin),
 ):
     try:
         result = await _service.confirm_and_generate(task_id, db)
@@ -140,7 +140,7 @@ async def confirm_task(
 async def retry_task_analysis(
     task_id: str,
     db: AsyncSession = Depends(get_db),
-    _: dict = Depends(get_current_user),
+    _: dict = Depends(require_admin),
 ):
     try:
         task = await _service.retry_analysis(task_id, db)
@@ -153,7 +153,7 @@ async def retry_task_analysis(
 async def delete_task(
     task_id: str,
     db: AsyncSession = Depends(get_db),
-    _: dict = Depends(get_current_user),
+    _: dict = Depends(require_admin),
 ):
     try:
         await _service.delete_task(task_id, db)

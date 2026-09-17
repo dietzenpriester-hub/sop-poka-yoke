@@ -34,11 +34,19 @@ from shared.alert_codes import (  # noqa: E402
     describe_alert_code,
     normalize_alert_code,
 )
+from shared.command_auth import (  # noqa: E402
+    CommandAuthError,
+    issue_ticket,
+    sign_command,
+)
 
 __all__ = [
     "UNKNOWN_ALERT_CODE",
     "AlertCode",
+    "CommandAuthError",
     "alert_code_catalog",
     "describe_alert_code",
+    "issue_ticket",
     "normalize_alert_code",
+    "sign_command",
 ]

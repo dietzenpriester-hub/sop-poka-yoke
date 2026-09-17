@@ -1,0 +1,30 @@
+# Mosquitto ACL 示例 —— 复制为 deploy/mosquitto/acl 后按实际工位增补。
+#
+# 原则：
+#   1. 服务端可读全部事件，只能向已注册工位下发 command；
+#   2. 每台边缘设备只能读自己的 command，只能发自己工位的事件；
+#   3. 任何账号都不允许 `topic readwrite sop/#`，否则 ACL 形同虚设。
+
+# --- 服务端 ---
+user sop_server
+topic read sop/+/step/complete
+topic read sop/+/step/video
+topic read sop/+/alert/raise
+topic read sop/+/workorder/start
+topic read sop/+/workorder/done
+topic read sop/+/heartbeat
+topic read sop/+/sync/queue
+topic read sop/+/detection
+topic write sop/+/command
+
+# --- 边缘设备：每个工位一段，topic 中的 ST-01 换成实际 station_id ---
+user sop_edge_ST-01
+topic read sop/ST-01/command
+topic write sop/ST-01/step/complete
+topic write sop/ST-01/step/video
+topic write sop/ST-01/alert/raise
+topic write sop/ST-01/workorder/start
+topic write sop/ST-01/workorder/done
+topic write sop/ST-01/heartbeat
+topic write sop/ST-01/sync/queue
+topic write sop/ST-01/detection

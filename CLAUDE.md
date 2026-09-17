@@ -13,8 +13,12 @@
 - `deploy/` — 部署配置（Prometheus、Mosquitto 等）
 
 ## MQTT 与安全
-- **当前仓库中的 Mosquitto 配置为开发模式**（如 `allow_anonymous true`、无 TLS）。
-- **生产环境必须**启用客户端认证（`password_file` / ACL 等）与 **TLS**；部署前请按 `deploy/mosquitto.conf` 内注释示例调整并管理证书与账号。
+- `deploy/mosquitto.conf` 为**开发模式**（`allow_anonymous true`、无 TLS），仅供本地起跑。
+- **生产环境**改用 `deploy/mosquitto.prod.conf`（在 `.env` 设 `MOSQUITTO_CONF`），它已配置
+  `allow_anonymous false` + `password_file` + `acl_file` + 仅 8883 TLS；ACL 模板见 `deploy/mosquitto.acl.example`。
+- 控制面命令（`override` / `reset` / `start_workorder`）必须带 `SOP_EDGE_SECRET` 的 HMAC 签名，
+  签名逻辑在 `packages/shared/command_auth.py`，边缘端校验签名、时效与 nonce 后才执行。
+- 边缘端 MJPEG 默认只监听 `127.0.0.1`，取流需服务端签发的短时票据（同一份 `SOP_EDGE_SECRET`）。
 
 ## 技术栈
 - **边缘端**：Python >=3.11, OpenCV, YOLOv11n (Ultralytics), Qwen3-VL:8B (Ollama), SQLite, MJPEG 流
