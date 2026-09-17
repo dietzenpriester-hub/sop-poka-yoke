@@ -6,6 +6,7 @@ WORKDIR /app
 COPY packages/edge/pyproject.toml ./
 COPY packages/edge/src ./src
 COPY packages/edge/configs ./configs
+COPY packages/edge/third_party_licenses ./third_party_licenses
 # 共享协议包：报警码、MQTT 主题、JSON Schema 的唯一真相源
 COPY packages/shared ./shared
 RUN pip install --no-cache-dir -e .

@@ -7,7 +7,7 @@ import { formatDateTime } from "@/utils/date";
 
 const rows = ref<CompletionCheckItem[]>([]);
 const total = ref(0);
-const stats = ref<CompletionCheckStats>({ total: 0, pass_count: 0, fail_count: 0, rework_count: 0, pass_rate: 0 });
+const stats = ref<CompletionCheckStats>({ total: 0, pass_count: 0, fail_count: 0, rework_count: 0, review_count: 0, pass_rate: 0 });
 const loading = ref(false);
 
 const filters = ref({ workorder_id: null as number | null, result: "" });
@@ -22,6 +22,7 @@ function resultTagType(r: string): "success" | "warning" | "danger" | "info" {
     case "PASS": return "success";
     case "FAIL": return "danger";
     case "REWORK": return "warning";
+    case "REVIEW": return "warning";
     default: return "info";
   }
 }
@@ -31,6 +32,7 @@ function resultLabel(r: string): string {
     case "PASS": return "通过";
     case "FAIL": return "不通过";
     case "REWORK": return "返工";
+    case "REVIEW": return "待人工复核";
     default: return r;
   }
 }
@@ -106,6 +108,12 @@ onMounted(() => {
     <el-row :gutter="16" style="margin-top: 16px">
       <el-col :xs="12" :sm="6">
         <el-card shadow="hover" class="stat-card">
+          <template #header>待人工复核</template>
+          <div class="stat-value" :style="{ color: '#e6a23c' }">{{ stats.review_count }}</div>
+        </el-card>
+      </el-col>
+      <el-col :xs="12" :sm="6">
+        <el-card shadow="hover" class="stat-card">
           <template #header>检验总数</template>
           <div class="stat-value" :style="{ color: '#409eff' }">{{ stats.total }}</div>
         </el-card>
@@ -140,6 +148,7 @@ onMounted(() => {
             <el-option label="通过 (PASS)" value="PASS" />
             <el-option label="不通过 (FAIL)" value="FAIL" />
             <el-option label="返工 (REWORK)" value="REWORK" />
+            <el-option label="待人工复核 (REVIEW)" value="REVIEW" />
           </el-select>
         </el-form-item>
         <el-form-item>

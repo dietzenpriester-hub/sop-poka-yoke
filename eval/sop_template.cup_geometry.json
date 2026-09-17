@@ -1,0 +1,49 @@
+{
+  "name": "黑色保温杯取放轨迹评测 SOP",
+  "version": "1.0",
+  "note": "ROI 仅适用于 REC_20260817_160537.mp4 的固定机位；检测别名根据 YOLOX-Tiny 对本样本的实际输出配置。",
+  "steps": [
+    {
+      "name": "第一次取起水杯",
+      "action_type": "pick",
+      "evidence_mode": "geometry",
+      "object_class": "cup",
+      "detection_classes": ["cup", "bottle", "cell phone"],
+      "source_roi": [0.30, 0.52, 0.46, 0.96],
+      "min_displacement": 0.05,
+      "stable_frames": 2,
+      "timeout_seconds": 0
+    },
+    {
+      "name": "将水杯放到桌面左侧",
+      "action_type": "place",
+      "evidence_mode": "geometry",
+      "object_class": "cup",
+      "detection_classes": ["cup", "bottle", "cell phone"],
+      "target_roi": [0.16, 0.45, 0.34, 0.94],
+      "stable_frames": 3,
+      "timeout_seconds": 0
+    },
+    {
+      "name": "第二次取起水杯",
+      "action_type": "pick",
+      "evidence_mode": "geometry",
+      "object_class": "cup",
+      "detection_classes": ["cup", "bottle", "cell phone"],
+      "source_roi": [0.16, 0.45, 0.34, 0.94],
+      "min_displacement": 0.05,
+      "stable_frames": 2,
+      "timeout_seconds": 0
+    },
+    {
+      "name": "将水杯放回桌面",
+      "action_type": "place",
+      "evidence_mode": "geometry",
+      "object_class": "cup",
+      "detection_classes": ["cup", "bottle", "cell phone"],
+      "target_roi": [0.34, 0.50, 0.52, 0.99],
+      "stable_frames": 3,
+      "timeout_seconds": 0
+    }
+  ]
+}

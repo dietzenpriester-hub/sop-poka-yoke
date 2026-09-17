@@ -39,8 +39,9 @@ class RTSPStream:
             self._thread.join(timeout=3)
         logger.info("视频流已停止")
 
-    def get_frame(self):
-        return self._buffer.get_latest()
+    def get_frame(self, *, after_timestamp: float | None = None):
+        """获取最新帧；传入 after_timestamp 时不会重复返回已处理帧。"""
+        return self._buffer.get_newer(after_timestamp)
 
     def get_frames(self, n: int = 5):
         return self._buffer.get_last_n(n)

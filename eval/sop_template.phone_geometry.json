@@ -1,0 +1,19 @@
+{
+  "name": "手机取起轨迹评测 SOP",
+  "version": "1.0",
+  "note": "ROI 仅适用于 AUTO-20260402-154649_step1_STEP_NG_20260402_154901.mp4 的固定机位。",
+  "steps": [
+    {
+      "name": "从桌面取起手机",
+      "action_type": "pick",
+      "evidence_mode": "geometry",
+      "object_class": "cell phone",
+      "detection_classes": ["cell phone", "cup", "bottle", "remote"],
+      "source_roi": [0.27, 0.53, 0.41, 0.82],
+      "min_displacement": 0.05,
+      "stable_frames": 2,
+      "allow_disappearance": true,
+      "timeout_seconds": 0
+    }
+  ]
+}

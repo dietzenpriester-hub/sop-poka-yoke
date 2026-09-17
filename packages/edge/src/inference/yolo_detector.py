@@ -1,10 +1,15 @@
-"""YOLOv11 目标检测 + 目标追踪封装"""
+"""目标检测统一接口。
 
+默认优先使用 YOLOX ONNX 后端；原 Ultralytics 实现仅作为迁移期兼容路径，避免
+没有 YOLOX 模型的既有工位直接中断。
+"""
+
+import os
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 from loguru import logger
-from ultralytics import YOLO
 
 STABLE_THRESHOLD = 8
 
@@ -16,6 +21,8 @@ class Detection:
     confidence: float
     bbox: tuple
     center: tuple
+    track_id: int | None = None
+    velocity: tuple[float, float] = (0.0, 0.0)
 
 
 @dataclass
@@ -27,8 +34,11 @@ class TrackedObject:
 
 
 class YOLODetector:
+    """迁移期 Ultralytics 检测器；新部署应使用 YOLOXONNXDetector。"""
 
     def __init__(self, model_path: str = "yolo11n.pt", conf_threshold: float = 0.4, device: str = "auto") -> None:
+        from ultralytics import YOLO
+
         self.model = YOLO(model_path)
         self.conf_threshold = conf_threshold
         if device == "auto":
@@ -75,6 +85,44 @@ class YOLODetector:
         x2 = min(w, detection.bbox[2] + padding)
         y2 = min(h, detection.bbox[3] + padding)
         return frame[y1:y2, x1:x2]
+
+
+def create_detector(
+    *,
+    backend: str | None = None,
+    model_path: str | None = None,
+    yolox_model_path: str | Path | None = None,
+    conf_threshold: float = 0.4,
+):
+    """按配置创建检测器。
+
+    ``auto`` 在 YOLOX ONNX 文件存在时使用宽松许可证链路，否则明确告警并回退
+    旧后端。生产环境可设置 ``SOP_DETECTOR_BACKEND=yolox`` 禁止静默回退。
+    """
+    selected = (backend or os.environ.get("SOP_DETECTOR_BACKEND", "yolox")).strip().lower()
+    yolox_path = Path(
+        yolox_model_path
+        or os.environ.get("SOP_YOLOX_MODEL", "models/yolox_tiny.onnx")
+    )
+    if selected in {"yolox", "auto"} and yolox_path.exists():
+        from src.inference.yolox_onnx import YOLOXONNXDetector
+
+        return YOLOXONNXDetector(
+            model_path=yolox_path,
+            conf_threshold=conf_threshold,
+        )
+    if selected == "yolox":
+        raise FileNotFoundError(
+            f"未找到 YOLOX ONNX 模型: {yolox_path}；请配置 SOP_YOLOX_MODEL"
+        )
+    if selected not in {"auto", "ultralytics", "legacy"}:
+        raise ValueError(f"不支持的检测后端: {selected}")
+    legacy_path = model_path or os.environ.get("SOP_YOLO_MODEL", "yolo11n.pt")
+    if selected == "auto":
+        logger.warning(
+            "YOLOX 模型不存在，临时回退 Ultralytics 后端；生产部署请安装 YOLOX ONNX 模型"
+        )
+    return YOLODetector(model_path=str(legacy_path), conf_threshold=conf_threshold)
 
 
 class ObjectTracker:

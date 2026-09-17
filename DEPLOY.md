@@ -259,9 +259,11 @@ nvidia-smi  # 确认驱动已安装
 ### 6.3 AI 模型准备
 
 ```bash
-# YOLO 模型 — 首次运行时自动下载，或手动放置：
-mkdir -p models/
-# 将 yolo11n.pt 放入 models/
+# YOLOX-Tiny ONNX 模型（官方 Apache-2.0 项目）
+mkdir -p models/yolo
+curl -fL -o models/yolo/yolox_tiny.onnx \
+  https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_tiny.onnx
+echo "427cc366d34e27ff7a03e2899b5e3671425c262ea2291f88bb942bc1cc70b0f7  models/yolo/yolox_tiny.onnx" | shasum -a 256 -c -
 
 # VLM (Ollama)
 curl -fsSL https://ollama.com/install.sh | sh
@@ -283,7 +285,19 @@ SOP_MINIO_SECRET_KEY=<与服务器一致>
 SOP_API_BASE=http://10.10.10.100:8000
 SOP_OLLAMA_URL=http://localhost:11434
 SOP_VLM_MODEL=qwen3-vl:8b-instruct
-SOP_YOLO_MODEL=yolo11n.pt
+SOP_DETECTOR_BACKEND=yolox
+SOP_YOLOX_MODEL=models/yolo/yolox_tiny.onnx
+SOP_DETECTOR_CONFIDENCE=0.10
+SOP_TRACK_HIGH_CONFIDENCE=0.25
+SOP_TRACK_LOW_CONFIDENCE=0.10
+SOP_TRACK_MATCH_IOU=0.25
+SOP_TRACK_LOST_BUFFER=30
+SOP_GEOMETRY_INTERVAL=0.10
+SOP_TRACK_MAX_STABLE_SPEED=0.04
+# 防误报：要求看到动作前置态→完成态；低置信度 NG 仅复核，不停线
+SOP_TRANSITION_GUARD_ENABLED=1
+SOP_TRANSITION_WINDOW_SECONDS=8.0
+SOP_NG_MIN_CONFIDENCE=0.85
 # VLM 轻量门控：先用 ROI / 连续检测过滤，降低空闲画面和单帧噪声误判
 SOP_VLM_GATE_ENABLED=1
 # 归一化 ROI: x1,y1,x2,y2；示例表示画面中间 80% 区域

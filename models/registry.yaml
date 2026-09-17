@@ -1,6 +1,14 @@
 # 模型版本注册表（入 Git，权重文件不入 Git）
 # 下列 hash_sha256 为占位符，下载真实权重后请替换为实际文件的 SHA256。
 models:
+  yolox_detector:
+    name: "YOLOX-Tiny COCO ONNX"
+    version: "0.1.1rc0"
+    file: "yolo/yolox_tiny.onnx"
+    hash_sha256: "427cc366d34e27ff7a03e2899b5e3671425c262ea2291f88bb942bc1cc70b0f7"
+    license: "Apache-2.0"
+    source: "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_tiny.onnx"
+
   yolo_detector:
     name: "yolov11-sop-detect"
     version: "v2.1.0"

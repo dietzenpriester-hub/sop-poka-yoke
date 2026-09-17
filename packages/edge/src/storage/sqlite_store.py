@@ -162,6 +162,44 @@ class SQLiteStore:
             self._conn.commit()
             return int(cursor.lastrowid or 0)
 
+    def save_sync_task(self, priority: int, payload: dict, *, object_path: str | None = None) -> int:
+        """在入内存队列前持久化补传任务，避免进程退出时丢事件。"""
+        blob = json.dumps(payload, ensure_ascii=False)
+        op = object_path if object_path is not None else payload.get("local_path")
+        with self._lock:
+            cursor = self._conn.execute(
+                "INSERT INTO sync_queue (priority, payload, object_path, status) VALUES (?,?,?,?)",
+                (priority, blob, op, "pending"),
+            )
+            self._conn.commit()
+            return int(cursor.lastrowid or 0)
+
+    def list_pending_sync_tasks(self, limit: int = 1000) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM sync_queue WHERE status = 'pending' ORDER BY priority, id LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def delete_sync_task(self, task_id: int) -> bool:
+        with self._lock:
+            cursor = self._conn.execute("DELETE FROM sync_queue WHERE id = ?", (task_id,))
+            self._conn.commit()
+            return cursor.rowcount > 0
+
+    def mark_sync_task_dead_letter(self, task_id: int, *, payload: dict, last_error: str) -> bool:
+        merged = dict(payload)
+        merged["_dead_letter"] = True
+        merged["_last_sync_error"] = last_error
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE sync_queue SET payload = ?, status = 'dead_letter' WHERE id = ?",
+                (json.dumps(merged, ensure_ascii=False), task_id),
+            )
+            self._conn.commit()
+            return cursor.rowcount > 0
+
     def close(self) -> None:
         with self._lock:
             self._conn.close()

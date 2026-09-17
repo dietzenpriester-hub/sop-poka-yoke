@@ -22,6 +22,7 @@ from minio import Minio
 from src.core.config import settings
 
 from .frame_extractor import ActionSegment, ExtractionResult, FrameExtractor
+from .visual_fingerprint import build_visual_fingerprint
 from .vlm_service import VLMService
 from .yolo_service import YOLOService
 
@@ -113,6 +114,7 @@ class AnalysisPipeline:
             "segments_count": len(segments),
             "keyframes_count": len(extraction.keyframes),
             "segmentation_mode": extraction.segmentation_mode,
+            "requires_manual_review": extraction.requires_manual_review,
         })
 
         # === Phase 2: YOLO Detection ===
@@ -241,6 +243,16 @@ class AnalysisPipeline:
         })
 
         steps = self._bind_reference_frames(steps, segments, video_minio_path)
+        steps = self._bind_visual_fingerprints(steps, segments, video_minio_path)
+        if extraction.requires_manual_review:
+            warning = (
+                "连续作业无明确停顿；当前按局部运动谷值生成候选片段，必须人工确认动作边界"
+                if extraction.segmentation_mode == "motion_adaptive"
+                else "未识别到可靠动作边界；当前为均匀候选片段，必须人工校正后才能用于主动判定"
+            )
+            for step in steps:
+                step["segmentation_review_required"] = True
+                step["segmentation_warning"] = warning
 
         await _report(1.0, "分析完成", {
             "current_phase": 5, "total_phases": 5,
@@ -248,6 +260,7 @@ class AnalysisPipeline:
             "step_count": len(steps),
             "segments_count": len(segments),
             "segmentation_mode": extraction.segmentation_mode,
+            "requires_manual_review": extraction.requires_manual_review,
             "confidence": self._compute_overall_confidence(segment_results),
             "grounding_issues_count": grounding_issues_count,
         })
@@ -318,6 +331,68 @@ class AnalysisPipeline:
             else:
                 step.setdefault("reference_frame_b64", "")
                 step.setdefault("reference_frame_timestamp", 0)
+
+        return steps
+
+    @staticmethod
+    def _bind_visual_fingerprints(
+        steps: list[dict],
+        segments: list[ActionSegment],
+        video_minio_path: str,
+    ) -> list[dict]:
+        """为每个候选步骤绑定可供 Edge 实时对齐的视觉指纹。
+
+        指纹保留标准段的开始态、过程序列、结束态和运动位置，
+        不依赖 pick/screw/attach 等人工动作分支。
+        """
+        seg_map = {seg.segment_id: seg for seg in segments}
+        for step in steps:
+            segment_ids = [
+                int(segment_id)
+                for segment_id in (step.get("segment_ids") or [])
+                if isinstance(segment_id, int | float) and not isinstance(segment_id, bool)
+            ]
+            if not segment_ids:
+                try:
+                    start_sec = float(step.get("start_sec") or 0.0)
+                except (TypeError, ValueError):
+                    start_sec = 0.0
+                segment_ids = [
+                    seg.segment_id
+                    for seg in segments
+                    if seg.start_sec <= start_sec <= seg.end_sec
+                ][:1]
+
+            matched_segments = [seg_map[sid] for sid in segment_ids if sid in seg_map]
+            matched_segments.sort(key=lambda seg: seg.start_sec)
+            keyframes = sorted(
+                (keyframe for seg in matched_segments for keyframe in seg.keyframes),
+                key=lambda keyframe: keyframe.timestamp_sec,
+            )
+            frames = [keyframe.frame_bgr for keyframe in keyframes]
+            if not frames:
+                step["visual_fingerprint"] = {}
+                continue
+
+            try:
+                start_sec = float(step.get("start_sec", matched_segments[0].start_sec))
+                end_sec = float(step.get("end_sec", matched_segments[-1].end_sec))
+            except (TypeError, ValueError):
+                start_sec = matched_segments[0].start_sec
+                end_sec = matched_segments[-1].end_sec
+            if end_sec <= start_sec:
+                start_sec = matched_segments[0].start_sec
+                end_sec = matched_segments[-1].end_sec
+
+            step["visual_fingerprint"] = build_visual_fingerprint(
+                frames,
+                duration_sec=max(0.0, end_sec - start_sec),
+            )
+            step["reference_clip"] = {
+                "video_path": video_minio_path,
+                "start_sec": round(start_sec, 3),
+                "end_sec": round(end_sec, 3),
+            }
 
         return steps
 

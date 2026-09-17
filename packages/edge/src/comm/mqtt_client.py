@@ -35,22 +35,39 @@ class MQTTClient:
         self._client.loop_start()
         logger.info("MQTT 已连接: {}:{} (TLS={})", self.broker, self.port, use_tls)
 
-    def publish(self, topic: str, payload: dict[str, Any]) -> None:
+    def publish(
+        self,
+        topic: str,
+        payload: dict[str, Any],
+        *,
+        qos: int = 0,
+        wait: bool = False,
+        timeout: float = 5.0,
+    ) -> bool:
+        """发布消息。
+
+        实时画面和心跳默认只入 Paho 队列，不阻塞视觉主循环；
+        可靠事件由后台补传线程使用 qos=1, wait=True 等待确认。
+        """
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         if len(data) > MAX_PAYLOAD_BYTES:
             logger.warning("MQTT publish 消息过大 ({}B)，已丢弃: topic={}", len(data), topic)
-            return
-        info = self._client.publish(topic, data)
+            return False
+        info = self._client.publish(topic, data, qos=qos)
         if info.rc != mqtt.MQTT_ERR_SUCCESS:
             logger.warning("MQTT publish 失败: rc={} topic={}", info.rc, topic)
-            return
+            return False
+        if not wait:
+            return True
         try:
-            info.wait_for_publish(timeout=5)
+            info.wait_for_publish(timeout=timeout)
         except (ValueError, RuntimeError) as e:
             logger.warning("MQTT publish 等待确认失败: topic={} err={}", topic, e)
-            return
+            return False
         if not info.is_published():
-            logger.warning("MQTT publish 在 {}s 内未完成发送确认: topic={}", 5, topic)
+            logger.warning("MQTT publish 在 {}s 内未完成发送确认: topic={}", timeout, topic)
+            return False
+        return True
 
     def subscribe(self, topic: str, handler: Callable) -> None:
         self._handlers[topic] = handler

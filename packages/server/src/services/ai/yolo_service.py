@@ -1,4 +1,8 @@
-"""YOLO 物体检测服务 — 基于 Ultralytics YOLOv11"""
+"""SOP 学习的旧 YOLO 物体检测服务。
+
+实时边缘判定已使用 YOLOX + ONNX Runtime；本服务仅供历史学习管线
+兼容，且 Ultralytics 已移到可选 ``legacy-yolo`` 依赖，避免生产默认安装。
+"""
 
 from __future__ import annotations
 
@@ -34,6 +38,7 @@ class YOLOService:
         self._model_name = model_name
         self._conf = conf
         self._model = None
+        self._unavailable = False
         self._device = device
 
     def _resolve_device(self) -> str:
@@ -47,19 +52,31 @@ class YOLOService:
             pass
         return "cpu"
 
-    def _ensure_model(self):
+    def _ensure_model(self) -> bool:
         if self._model is not None:
-            return
-        from ultralytics import YOLO
+            return True
+        if self._unavailable:
+            return False
+        try:
+            from ultralytics import YOLO
+        except ImportError:
+            self._unavailable = True
+            logger.warning(
+                "未安装可选 legacy-yolo 后端，SOP 学习将降级为 VLM 分析（无 YOLO 物体标签）。"
+                "实时边缘判定不受影响，继续使用 YOLOX + ONNX Runtime。"
+            )
+            return False
         device = self._resolve_device()
         logger.info("加载 YOLO 模型: {} (device={})", self._model_name, device)
         self._model = YOLO(self._model_name)
         self._model.to(device)
         logger.info("YOLO 模型加载完成")
+        return True
 
     def detect_frames(self, frames: list[np.ndarray]) -> list[FrameDetections]:
         """对一批帧运行 YOLO 检测。"""
-        self._ensure_model()
+        if not self._ensure_model():
+            return [FrameDetections(frame_index=index) for index in range(len(frames))]
         results_list: list[FrameDetections] = []
 
         logger.info("开始 YOLO 检测: {} 帧", len(frames))

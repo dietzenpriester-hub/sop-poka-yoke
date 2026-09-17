@@ -7,10 +7,24 @@ camera:
   fps: 25
   use_gstreamer: false
 
-yolo:
-  model_path: "yolo11n.pt"
-  conf_threshold: 0.4
-  device: "cuda:0"
+detector:
+  # 默认使用 Apache-2.0 YOLOX + MIT ONNX Runtime；ultralytics 仅作可选旧版兼容。
+  backend: "yolox"
+  model_path: "models/yolo/yolox_tiny.onnx"
+  conf_threshold: 0.10
+
+tracking:
+  high_confidence: 0.25
+  low_confidence: 0.10
+  match_iou: 0.25
+  lost_buffer: 30
+  geometry_interval_seconds: 0.10
+  max_stable_speed: 0.04
+
+reference_alignment:
+  # 新学习的 SOP 默认只做影子判定，完成现场 A/B 后才切换 active。
+  mode: "shadow"
+  interval_seconds: 0.10
 
 vlm:
   ollama_url: "http://localhost:11434"
@@ -30,6 +44,12 @@ vlm_gate:
 engine:
   step_timeout_seconds: 60.0
   debounce_seconds: 0.5
+  # 产线运行时对应 SOP_TRANSITION_GUARD_ENABLED=1；仅在 A/B 评测时关闭。
+  transition_guard_enabled: true
+  # 防止后续重复动作补做已经错过的旧步骤；运行时对应 SOP_TRANSITION_WINDOW_SECONDS。
+  transition_window_seconds: 8.0
+  # 低于此置信度的疑似 NG 进入复核，不累计停线次数。
+  ng_min_confidence: 0.85
 
 hardware:
   modbus_host: "192.168.1.100"

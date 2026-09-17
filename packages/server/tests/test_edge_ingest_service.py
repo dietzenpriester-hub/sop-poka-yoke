@@ -1,9 +1,10 @@
 """边缘数据入库服务测试：step/complete 落库、complete 收尾工单、step/video 回填。"""
 
 import pytest
+from sqlalchemy import select
 
 from src.models.alert import AlertEvent
-from src.models.workorder import StepRecord, WorkOrder
+from src.models.workorder import StepRecord
 from src.schemas.workorder import WorkOrderCreate
 from src.services.edge_ingest_service import (
     attach_step_video,
@@ -35,6 +36,28 @@ async def test_ingest_step_record_writes_record(db_session):
     assert rec.step_name == "拧螺丝"
     assert rec.confidence == "0.91"
     assert rec.detail["event"] == "step_ok"
+
+
+@pytest.mark.asyncio
+async def test_ingest_step_record_is_idempotent_by_event_id(db_session):
+    await _svc.create(db_session, WorkOrderCreate(sn="SN-IDEMPOTENT", status="running"))
+    payload = {
+        "work_order_sn": "SN-IDEMPOTENT",
+        "step_index": 0,
+        "step_name": "取杯",
+        "result": "OK",
+        "event": "step_ok",
+        "event_id": "ST-01:SN-IDEMPOTENT:0:OK",
+    }
+
+    first = await ingest_step_record(db_session, "ST-01", payload)
+    second = await ingest_step_record(db_session, "ST-01", payload)
+    rows = await db_session.execute(
+        select(StepRecord).where(StepRecord.workorder_id == first.workorder_id)
+    )
+
+    assert second.id == first.id
+    assert len(rows.scalars().all()) == 1
 
 
 @pytest.mark.asyncio

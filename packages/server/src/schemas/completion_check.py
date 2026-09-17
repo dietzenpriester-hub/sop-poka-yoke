@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 class CompletionCheckCreate(BaseModel):
     workorder_id: int
-    result: str = Field(..., pattern="^(PASS|FAIL|REWORK)$")
+    result: str = Field(..., pattern="^(PASS|FAIL|REWORK|REVIEW)$")
     check_items: list[dict[str, Any]] = []
     completion_photo_url: str = ""
     reference_photo_url: str = ""
@@ -33,6 +33,7 @@ class CompletionCheckStats(BaseModel):
     pass_count: int = 0
     fail_count: int = 0
     rework_count: int = 0
+    review_count: int = 0
     pass_rate: float = 0.0
 
 

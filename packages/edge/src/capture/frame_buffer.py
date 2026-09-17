@@ -24,6 +24,20 @@ class RingFrameBuffer:
         with self._lock:
             return self._buffer[-1] if self._buffer else None
 
+    def get_newer(self, after_timestamp: float | None) -> Optional[FrameItem]:
+        """仅返回比指定时间戳更新的最新帧。
+
+        视觉主循环通常比摄像头帧率更快；如果反复返回同一帧，
+        会导致重复编码、重复录像和无效跟踪。
+        """
+        with self._lock:
+            if not self._buffer:
+                return None
+            latest = self._buffer[-1]
+            if after_timestamp is not None and latest[1] <= after_timestamp:
+                return None
+            return latest
+
     def get_last_n(self, n: int = 5) -> list[FrameItem]:
         n = max(0, n)
         with self._lock:

@@ -258,3 +258,44 @@ def test_frame_extractor_uses_uniform_fallback_for_coarse_long_video():
 
     assert extractor._should_use_uniform_fallback([segment], duration_sec=12.0, sampled_count=20)
     assert not extractor._should_use_uniform_fallback([segment], duration_sec=5.0, sampled_count=20)
+
+
+def test_uniform_fallback_requires_manual_review():
+    report = _svc._evaluate_quality(
+        [_valid_step()],
+        {
+            "duration_sec": 12.0,
+            "segments_count": 4,
+            "segmentation_mode": "uniform_fallback",
+            "confidence": 0.9,
+        },
+    )
+
+    assert report["passed"] is False
+    assert "segmentation_fallback_used" in {issue["code"] for issue in report["issues"]}
+
+
+def test_adaptive_motion_segmentation_requires_manual_review():
+    report = _svc._evaluate_quality(
+        [_valid_step()],
+        {
+            "duration_sec": 20.0,
+            "segments_count": 3,
+            "segmentation_mode": "motion_adaptive",
+            "confidence": 0.9,
+        },
+    )
+
+    assert report["passed"] is False
+    assert "adaptive_segmentation_used" in {issue["code"] for issue in report["issues"]}
+
+
+def test_frame_extractor_uses_adaptive_valleys_when_no_hard_pause():
+    extractor = FrameExtractor(min_segment_sec=1.5)
+    motion = [10.0, 10.0, 6.0, 10.0, 10.0, 10.0, 5.0, 10.0, 10.0, 10.0, 6.0, 10.0]
+    timestamps = [float(index) for index in range(len(motion))]
+
+    boundaries, mode = extractor._detect_segment_boundaries(motion, timestamps)
+
+    assert mode == "motion_adaptive"
+    assert boundaries == [0, 2, 6, 11]

@@ -48,6 +48,7 @@ class ExtractionResult:
     sampled_frames_count: int = 0
     motion_profile: list[float] = field(default_factory=list)
     segmentation_mode: str = "motion"
+    requires_manual_review: bool = False
 
 
 class FrameExtractor:
@@ -71,6 +72,8 @@ class FrameExtractor:
         pause_threshold_ratio: float = 0.3,
         frames_per_segment: int = 4,
         coarse_fallback_min_duration_sec: float = 4.0,
+        analysis_max_dim: int = 320,
+        keyframe_max_dim: int = 960,
     ):
         self.max_keyframes = max_keyframes
         self.scene_threshold = scene_threshold
@@ -81,6 +84,8 @@ class FrameExtractor:
         self.pause_threshold_ratio = pause_threshold_ratio
         self.frames_per_segment = frames_per_segment
         self.coarse_fallback_min_duration_sec = coarse_fallback_min_duration_sec
+        self.analysis_max_dim = max(64, int(analysis_max_dim))
+        self.keyframe_max_dim = max(self.analysis_max_dim, int(keyframe_max_dim))
 
     def extract(self, video_path: str) -> ExtractionResult:
         cap = cv2.VideoCapture(video_path)
@@ -118,7 +123,9 @@ class FrameExtractor:
 
                 if frame_idx % sample_interval == 0:
                     timestamp = frame_idx / fps
-                    small = cv2.resize(frame, (320, 240), interpolation=cv2.INTER_AREA)
+                    # 第一遍只保存低分辨率分析帧，避免 4K 视频按 3fps 采样时
+                    # 把数 GB 的全分辨率帧常驻内存。最终关键帧在分段后按需回读。
+                    small = _resize_max_dim(frame, self.analysis_max_dim)
                     gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
 
                     if prev_gray is not None:
@@ -128,7 +135,7 @@ class FrameExtractor:
                         motion = 0.0
 
                     motion_values.append(motion)
-                    sampled_frames.append((frame_idx, timestamp, frame.copy()))
+                    sampled_frames.append((frame_idx, timestamp, small))
                     prev_gray = gray
 
                 frame_idx += 1
@@ -143,21 +150,27 @@ class FrameExtractor:
         smoothed = self._smooth_motion(motion_values)
         result.motion_profile = smoothed
 
-        boundaries = self._detect_segment_boundaries(
+        boundaries, segmentation_mode = self._detect_segment_boundaries(
             smoothed,
             timestamps=[t for _, t, _ in sampled_frames],
         )
 
-        segments = self._build_segments(sampled_frames, boundaries, fps)
-        segmentation_mode = "motion"
+        segments = self._build_segments(sampled_frames, boundaries, fps, smoothed)
+        if segmentation_mode == "motion_adaptive":
+            result.requires_manual_review = True
+            for segment in segments:
+                segment.label = "adaptive_motion_candidate_review_required"
         if self._should_use_uniform_fallback(segments, duration_sec, len(sampled_frames)):
             logger.warning(
                 "运动分割过粗: {}秒视频仅 {} 段，切换为均匀细分兜底",
                 round(duration_sec, 1),
                 len(segments),
             )
-            segments = self._fallback_uniform_segments(sampled_frames)
+            segments = self._fallback_uniform_segments(sampled_frames, smoothed)
             segmentation_mode = "uniform_fallback"
+            result.requires_manual_review = True
+
+        self._hydrate_keyframes(video_path, segments)
         result.segments = segments
         result.segmentation_mode = segmentation_mode
 
@@ -201,14 +214,14 @@ class FrameExtractor:
         self,
         motion: list[float],
         timestamps: list[float],
-    ) -> list[int]:
+    ) -> tuple[list[int], str]:
         """检测动作段的分割边界（基于运动谷值）。
 
         原理：人在执行 SOP 时，动作之间通常有短暂停顿（运动强度下降），
         这些谷值就是动作段的自然边界。
         """
         if len(motion) < 3:
-            return []
+            return [], "motion"
 
         motion_arr = np.array(motion)
         median_motion = float(np.median(motion_arr[motion_arr > 0])) if np.any(motion_arr > 0) else 1.0
@@ -233,13 +246,52 @@ class FrameExtractor:
         if boundaries[-1] != len(motion) - 1:
             boundaries.append(len(motion) - 1)
 
-        return boundaries
+        if len(boundaries) > 2:
+            return boundaries, "motion_pause"
+
+        adaptive = self._detect_adaptive_valleys(motion, timestamps)
+        if len(adaptive) > 2:
+            logger.warning("未发现明确停顿，改用局部运动谷值生成 {} 个待复核候选段", len(adaptive) - 1)
+            return adaptive, "motion_adaptive"
+        return boundaries, "motion"
+
+    def _detect_adaptive_valleys(
+        self,
+        motion: list[float],
+        timestamps: list[float],
+    ) -> list[int]:
+        """连续作业无静止段时，用显著局部谷值生成候选边界。"""
+        if len(motion) < 7 or len(timestamps) != len(motion):
+            return [0, max(0, len(motion) - 1)]
+        values = np.asarray(motion, dtype=np.float32)
+        threshold = float(np.percentile(values[1:], 20))
+        prominence = max(0.5, float(np.median(values[1:])) * 0.04)
+        minimum_gap = max(3.0, self.min_segment_sec)
+        candidates: list[int] = []
+        last_timestamp = float("-inf")
+        for index in range(2, len(values) - 2):
+            window = values[index - 2:index + 3]
+            is_valley = values[index] <= float(window.min())
+            is_prominent = float(window.max() - values[index]) >= prominence
+            if (
+                values[index] <= threshold
+                and is_valley
+                and is_prominent
+                and timestamps[index] - last_timestamp >= minimum_gap
+            ):
+                candidates.append(index)
+                last_timestamp = timestamps[index]
+
+        while candidates and timestamps[-1] - timestamps[candidates[-1]] < self.min_segment_sec:
+            candidates.pop()
+        return [0, *candidates, len(motion) - 1]
 
     def _build_segments(
         self,
         sampled_frames: list[tuple[int, float, np.ndarray]],
         boundaries: list[int],
         fps: float,
+        motion_values: list[float] | None = None,
     ) -> list[ActionSegment]:
         """构建动作段，每段内提取代表性关键帧。"""
         if len(boundaries) < 2:
@@ -265,6 +317,7 @@ class FrameExtractor:
                 start_sec=sampled_frames[0][1],
                 end_sec=sampled_frames[-1][1],
                 keyframes=keyframes,
+                avg_motion=_mean_motion(motion_values, 0, len(sampled_frames)),
             )
             return [seg]
 
@@ -307,19 +360,21 @@ class FrameExtractor:
                 start_sec=round(start_sec, 2),
                 end_sec=round(end_sec, 2),
                 keyframes=keyframes,
+                avg_motion=_mean_motion(motion_values, start_i, end_i + 1),
             )
             segments.append(seg)
 
         if not segments:
-            return self._fallback_uniform_segments(sampled_frames)
+            return self._fallback_uniform_segments(sampled_frames, motion_values)
 
         return segments
 
     def _fallback_uniform_segments(
         self,
         sampled_frames: list[tuple[int, float, np.ndarray]],
+        motion_values: list[float] | None = None,
     ) -> list[ActionSegment]:
-        """回退：均匀分割为固定数量的段。"""
+        """回退：生成待人工复核的均匀候选段，而不是宣称已识别动作。"""
         n_segments = min(10, max(3, len(sampled_frames) // 5))
         seg_size = max(1, len(sampled_frames) // n_segments)
 
@@ -352,6 +407,51 @@ class FrameExtractor:
                 start_sec=round(seg_frames[0][1], 2),
                 end_sec=round(seg_frames[-1][1], 2),
                 keyframes=keyframes,
+                avg_motion=_mean_motion(motion_values, start, end),
+                label="uniform_candidate_review_required",
             ))
 
         return segments
+
+    def _hydrate_keyframes(self, video_path: str, segments: list[ActionSegment]) -> None:
+        """第二遍只回读最终关键帧，并限制尺寸以控制 VLM/指纹内存。"""
+        by_index: dict[int, list[KeyFrame]] = {}
+        for segment in segments:
+            for keyframe in segment.keyframes:
+                by_index.setdefault(keyframe.index, []).append(keyframe)
+        if not by_index:
+            return
+
+        cap = cv2.VideoCapture(video_path)
+        if not cap.isOpened():
+            logger.warning("无法重新打开视频回读关键帧，继续使用低分辨率分析帧")
+            return
+        try:
+            for frame_index in sorted(by_index):
+                cap.set(cv2.CAP_PROP_POS_FRAMES, frame_index)
+                ok, frame = cap.read()
+                if not ok:
+                    logger.warning("关键帧回读失败: frame={}", frame_index)
+                    continue
+                hydrated = _resize_max_dim(frame, self.keyframe_max_dim)
+                for keyframe in by_index[frame_index]:
+                    keyframe.frame_bgr = hydrated.copy()
+        finally:
+            cap.release()
+
+
+def _resize_max_dim(frame: np.ndarray, max_dim: int) -> np.ndarray:
+    height, width = frame.shape[:2]
+    longest = max(height, width)
+    if longest <= max_dim:
+        return frame.copy()
+    scale = max_dim / longest
+    size = (max(1, round(width * scale)), max(1, round(height * scale)))
+    return cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
+
+
+def _mean_motion(values: list[float] | None, start: int, end: int) -> float:
+    if not values:
+        return 0.0
+    window = values[max(0, start):max(0, end)]
+    return round(float(np.mean(window)), 4) if window else 0.0

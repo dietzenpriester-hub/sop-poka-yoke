@@ -17,6 +17,7 @@ export interface CompletionCheckStats {
   pass_count: number;
   fail_count: number;
   rework_count: number;
+  review_count: number;
   pass_rate: number;
 }
 

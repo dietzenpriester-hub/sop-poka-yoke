@@ -429,7 +429,15 @@ class LearningService:
             )
 
         if segmentation_mode == "uniform_fallback":
-            add_issue("segmentation_fallback_used", "运动分割过粗，系统已启用均匀细分兜底", "info")
+            add_issue(
+                "segmentation_fallback_used",
+                "未识别到可靠动作边界；均匀候选片段必须人工校正后才能生成主动判定模板",
+            )
+        if segmentation_mode == "motion_adaptive":
+            add_issue(
+                "adaptive_segmentation_used",
+                "连续作业无明确停顿，系统已按局部运动谷值生成候选片段，需人工确认动作边界",
+            )
 
         if step_count > 0 and reference_frame_count < step_count:
             add_issue("missing_reference_frame", f"{step_count - reference_frame_count} 个步骤缺少参考帧", "info")
@@ -480,6 +488,8 @@ class LearningService:
             "scene_noise_objects",
             "ungrounded_steps",
             "low_grounding_confidence",
+            "segmentation_fallback_used",
+            "adaptive_segmentation_used",
         }
         blocking_issues = [
             i for i in issues

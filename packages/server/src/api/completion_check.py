@@ -83,6 +83,7 @@ async def completion_check_stats(
     pass_count = by_result.get("PASS", 0)
     fail_count = by_result.get("FAIL", 0)
     rework_count = by_result.get("REWORK", 0)
+    review_count = by_result.get("REVIEW", 0)
     pass_rate = round((pass_count / total) * 100.0, 2) if total else 0.0
 
     return CompletionCheckStats(
@@ -90,6 +91,7 @@ async def completion_check_stats(
         pass_count=pass_count,
         fail_count=fail_count,
         rework_count=rework_count,
+        review_count=review_count,
         pass_rate=pass_rate,
     )
 

@@ -26,6 +26,18 @@
           "items": { "type": "string" }
         },
         "action_type": { "type": "string" },
+        "visual_fingerprint": {
+          "type": "object",
+          "description": "由标准视频生成的版本化视觉指纹，供通用实时对齐使用"
+        },
+        "reference_clip": {
+          "type": "object",
+          "properties": {
+            "video_path": { "type": "string" },
+            "start_sec": { "type": "number", "minimum": 0 },
+            "end_sec": { "type": "number", "minimum": 0 }
+          }
+        },
         "timeout_seconds": { "type": "number", "minimum": 0 },
         "is_optional": { "type": "boolean", "default": false }
       }

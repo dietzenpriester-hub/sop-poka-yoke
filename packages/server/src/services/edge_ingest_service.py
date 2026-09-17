@@ -44,7 +44,8 @@ async def ingest_step_record(
     """将一条边缘步骤事件写入 StepRecord；`complete` 事件同时收尾工单。
 
     payload 约定字段：work_order_sn, step_index, step_name, result, confidence,
-    event, video_url, snapshot_url。无法解析到工单时跳过（不伪造数据）。
+    event, event_id, video_url, snapshot_url。event_id 用于 QoS 1/补传去重；
+    无法解析到工单时跳过（不伪造数据）。
     """
     sn = str(payload.get("work_order_sn") or "").strip()
     wo = await _resolve_workorder(session, sn)
@@ -58,6 +59,21 @@ async def ingest_step_record(
         step_index = int(payload.get("step_index", 0))
     except (TypeError, ValueError):
         step_index = 0
+    event_id = str(payload.get("event_id") or "").strip()
+    if event_id:
+        existing_rows = await session.execute(
+            select(StepRecord)
+            .where(
+                StepRecord.workorder_id == wo.id,
+                StepRecord.step_index == step_index,
+            )
+            .order_by(StepRecord.id.desc())
+        )
+        for existing in existing_rows.scalars():
+            detail = existing.detail if isinstance(existing.detail, dict) else {}
+            if detail.get("event_id") == event_id:
+                logger.info("忽略重复步骤事件: event_id={} record_id={}", event_id, existing.id)
+                return existing
     confidence = payload.get("confidence", 0)
     try:
         confidence_str = str(round(float(confidence), 3))
@@ -72,7 +88,7 @@ async def ingest_step_record(
         confidence=confidence_str,
         snapshot_url=str(payload.get("snapshot_url") or ""),
         video_url=str(payload.get("video_url") or ""),
-        detail={"event": event, "station_id": station_id},
+        detail={"event": event, "event_id": event_id, "station_id": station_id},
     )
     session.add(record)
 

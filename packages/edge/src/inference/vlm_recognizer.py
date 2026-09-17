@@ -31,6 +31,52 @@ _GRID_LABEL_COLOR = (0, 255, 255)
 _GRID_BORDER_COLOR = (255, 255, 255)
 _REFERENCE_CACHE_LIMIT = 32
 
+_ACTION_RESPONSE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "observation": {"type": "string"},
+        "action": {"type": "string"},
+        "object_state": {
+            "type": "object",
+            "properties": {
+                "visible": {"type": ["boolean", "null"]},
+                "held": {"type": ["boolean", "null"]},
+                "touching_surface": {"type": ["boolean", "null"]},
+                "at_target": {"type": ["boolean", "null"]},
+            },
+            "required": ["visible", "held", "touching_surface", "at_target"],
+        },
+        "matches_expected": {"type": "boolean"},
+        "idle": {"type": "boolean"},
+        "ng_violation": {"type": "boolean"},
+        "violation_type": {
+            "type": "string",
+            "enum": ["none", "wrong_object", "wrong_location", "dropped", "damaged", "missing_part", "other"],
+        },
+        "confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+    },
+    "required": [
+        "observation",
+        "action",
+        "object_state",
+        "matches_expected",
+        "idle",
+        "ng_violation",
+        "violation_type",
+        "confidence",
+    ],
+}
+
+_GLOBAL_RESPONSE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "action": {"type": "string"},
+        "matched_step": {"type": "integer"},
+        "confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+    },
+    "required": ["action", "matched_step", "confidence"],
+}
+
 
 class VLMClient:
     def __init__(
@@ -40,7 +86,7 @@ class VLMClient:
         timeout: float = 60.0,
         num_ctx: int = 2048,
         use_reference_frame: bool = True,
-        temperature: float = 0.1,
+        temperature: float = 0.0,
     ) -> None:
         self.base_url = base_url
         self.model = model
@@ -79,7 +125,10 @@ class VLMClient:
             "model": self.model,
             "messages": [{"role": "user", "content": prompt, "images": images_b64}],
             "stream": False,
-            "options": {"temperature": self.temperature, "num_predict": 200, "num_ctx": self.num_ctx},
+            "format": _GLOBAL_RESPONSE_SCHEMA if sop_context.get("global_detect") else _ACTION_RESPONSE_SCHEMA,
+            # 输出多了 observation 字段，200 token 有截断风险；截断后 JSON 解析失败会被
+            # 当成「未匹配」，故障看起来和判否一样。上限只在真的用到时才产生开销
+            "options": {"temperature": self.temperature, "num_predict": 320, "num_ctx": self.num_ctx},
             "keep_alive": "30m",
         }
         try:
@@ -243,7 +292,12 @@ class VLMClient:
         return (
             f"你是SOP动作验证专家。当前期望步骤：{expected}\n"
             f"{step_detail}\n\n"
-            "先根据画面如实描述操作员和物件此刻在哪里，再对照期望步骤判定。"
+            "分两步作答：先填 observation 只写画面里看得见的事实，再据此填后面的判定字段。\n"
+            "observation 必须写清三件事：目标物件在画面中的位置、它是否被手握住、它是否接触台面。\n"
+            "同时填写 object_state：看不清的属性必须填 null，禁止猜测。\n"
+            "at_target 表示目标物件已经进入本步骤要求的目标位置或装配位置。\n"
+            "observation 里禁止出现期望步骤的名称，也禁止写「已完成/未完成」「已放置/未放置」"
+            "这类判定措辞——那是后面字段的事。只写你真正看见的状态，40 字以内。\n"
             "禁止为了迎合期望步骤，描述或认定画面中没有发生的动作。\n\n"
             f"{self._describe_images(frame_count, has_reference)}\n"
             f"{self._sequence_guidance(frame_count, has_reference, action_type)}"
@@ -258,8 +312,15 @@ class VLMClient:
             "注意：仅仅站在工位前、看着设备、或手放在设备附近不算在执行步骤，应返回 idle=true。\n"
             "不要因为动作还没发生、或发生得比预想慢，就判成错误。\n"
             "NG 判定只描述缺陷。尚未开始、仍在等待、或正在做下一步之前的准备，一律 idle=true 且 ng_violation=false。\n\n"
-            "只返回JSON，格式如下：\n"
-            '{"action": "<描述你看到的具体动作>", "matches_expected": true或false, "idle": true或false, "ng_violation": true或false, "confidence": 0.0到1.0}'
+            "只返回JSON，字段顺序不可调换，格式如下：\n"
+            '{"observation": "<物件在哪、是否被握住、是否接触台面，40字内，不得含判定措辞>", '
+            '"action": "<用动词短语概括操作员正在做什么，20字内>", '
+            '"object_state": {"visible": true或false或null, "held": true或false或null, '
+            '"touching_surface": true或false或null, "at_target": true或false或null}, '
+            '"matches_expected": true或false, "idle": true或false, '
+            '"ng_violation": true或false, '
+            '"violation_type": "none|wrong_object|wrong_location|dropped|damaged|missing_part|other", '
+            '"confidence": 0.0到1.0}'
         )
 
     @staticmethod
@@ -405,6 +466,7 @@ class VLMClient:
             "matches_expected": False,
             "idle": True,
             "needs_human_review": True,
+            "error": "parse_failed",
             "raw_response": content[:500],
         }
 
@@ -440,11 +502,39 @@ class VLMClient:
         ng_violation = bool(data.get("ng_violation", False))
         if matches:
             ng_violation = False
+        violation_type = str(data.get("violation_type") or "none").strip().lower()
+        allowed_violation_types = {
+            "none",
+            "wrong_object",
+            "wrong_location",
+            "dropped",
+            "damaged",
+            "missing_part",
+            "other",
+        }
+        if violation_type not in allowed_violation_types:
+            violation_type = "other"
+        if not ng_violation:
+            violation_type = "none"
+        raw_state = data.get("object_state")
+        object_state = raw_state if isinstance(raw_state, dict) else {}
         return {
             "action": action,
+            "observation": str(data.get("observation", "")).strip(),
             "confidence": confidence,
             "matches_expected": matches,
             "idle": idle,
             "ng_violation": ng_violation,
+            "violation_type": violation_type,
+            "object_state": {
+                "visible": _optional_bool(object_state.get("visible")),
+                "held": _optional_bool(object_state.get("held")),
+                "touching_surface": _optional_bool(object_state.get("touching_surface")),
+                "at_target": _optional_bool(object_state.get("at_target")),
+            },
             "details": str(data.get("details", "")),
         }
+
+
+def _optional_bool(value: object) -> bool | None:
+    return value if isinstance(value, bool) else None

@@ -1,0 +1,4 @@
+video,start_sec,end_sec,step_index,step_name,note
+AUTO-20260402-154649_step1_STEP_NG_20260402_154901.mp4,0.0,4.3,-1,idle,手机位于源区且未被取起
+AUTO-20260402-154649_step1_STEP_NG_20260402_154901.mp4,4.3,4.8,0,从桌面取起手机,手接触并将手机抬离源区
+AUTO-20260402-154649_step1_STEP_NG_20260402_154901.mp4,4.8,15.0,-1,idle,手机已被持有，本单步评测结束

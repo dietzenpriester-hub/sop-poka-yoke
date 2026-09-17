@@ -1,6 +1,7 @@
 """边缘端 VLM prompt 与图像编码测试。"""
 
 import base64
+import json
 
 import cv2
 import numpy as np
@@ -331,3 +332,78 @@ def test_empty_frames_returns_unknown(client):
 
     assert result["action"] == "unknown"
     assert result["confidence"] == 0.0
+
+
+def test_action_request_uses_json_schema(client, monkeypatch):
+    captured = {}
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "message": {
+                    "content": json.dumps(
+                        {
+                            "observation": "手机立在桌面",
+                            "action": "等待",
+                            "object_state": {
+                                "visible": True,
+                                "held": False,
+                                "touching_surface": True,
+                                "at_target": False,
+                            },
+                            "matches_expected": False,
+                            "idle": True,
+                            "ng_violation": False,
+                            "violation_type": "none",
+                            "confidence": 0.9,
+                        },
+                        ensure_ascii=False,
+                    )
+                }
+            }
+
+    def fake_post(url, json):
+        captured["payload"] = json
+        return Response()
+
+    monkeypatch.setattr(client.client, "post", fake_post)
+    result = client.classify_action(
+        [_frame(10)],
+        {"current_step_index": 0, "steps": [{"name": "取起手机", "action_type": "pick"}]},
+    )
+
+    assert captured["payload"]["format"]["type"] == "object"
+    assert "object_state" in captured["payload"]["format"]["required"]
+    assert result["object_state"]["held"] is False
+
+
+def test_parse_failure_is_reported_as_inference_error(client):
+    result = client._parse_response("not-json")
+
+    assert result["needs_human_review"] is True
+    assert result["error"] == "parse_failed"
+
+
+def test_validate_normalizes_violation_and_object_state():
+    result = VLMClient._validate_action_result(
+        {
+            "action": "手机掉落",
+            "matches_expected": False,
+            "idle": False,
+            "ng_violation": True,
+            "violation_type": "dropped",
+            "confidence": 0.95,
+            "object_state": {
+                "visible": True,
+                "held": "看不清",
+                "touching_surface": False,
+                "at_target": False,
+            },
+        }
+    )
+
+    assert result["violation_type"] == "dropped"
+    assert result["object_state"]["held"] is None

@@ -43,6 +43,8 @@ clips/
 logs/
 *.log
 backups/
+# ONNX Runtime 1.29 macOS 遥测会话标识缓存
+:memory:.ses
 
 # Docker
 docker-compose.override.yml

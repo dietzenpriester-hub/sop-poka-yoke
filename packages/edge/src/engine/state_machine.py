@@ -6,6 +6,8 @@ from enum import Enum
 
 from loguru import logger
 
+from src.engine.transition_guard import StepTransitionGuard
+
 
 class SOPStatus(Enum):
     IDLE = "idle"
@@ -32,6 +34,16 @@ class StepDefinition:
     reference_frame_url: str = ""
     reference_frame_b64: str = ""
     reference_frame_timestamp: float = 0.0
+    evidence_mode: str = "vlm"
+    object_class: str = ""
+    detection_classes: list[str] = field(default_factory=list)
+    source_roi: list[float] = field(default_factory=list)
+    target_roi: list[float] = field(default_factory=list)
+    min_displacement: float = 0.06
+    stable_frames: int = 3
+    allow_disappearance: bool = False
+    visual_fingerprint: dict = field(default_factory=dict)
+    reference_clip: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -59,6 +71,9 @@ class SOPStateMachine:
         global_detect: bool = False,
         min_consecutive_pass: int = 3,
         timeout_stops_line: bool = False,
+        transition_guard_enabled: bool = False,
+        transition_window_seconds: float = 8.0,
+        ng_min_confidence: float = 0.0,
     ) -> None:
         self.template_name = sop_template["name"]
         self.steps = []
@@ -71,6 +86,9 @@ class SOPStateMachine:
         self.ng_tolerance = ng_tolerance
         self.global_detect = global_detect
         self.min_consecutive_pass = max(min_consecutive_pass, 1)
+        self.ng_min_confidence = min(1.0, max(0.0, ng_min_confidence))
+        self.transition_guard = StepTransitionGuard(enabled=transition_guard_enabled)
+        self.transition_window_seconds = max(0.0, float(transition_window_seconds))
         # 默认不停线：防呆判的是动作对错，不是节拍快慢
         self.timeout_stops_line = timeout_stops_line
         self.status = SOPStatus.IDLE
@@ -80,11 +98,14 @@ class SOPStateMachine:
         self.work_order_sn: str | None = None
         self.start_time: float | None = None
         self._step_start_time: float | None = None
+        self._step_started_monotonic: float | None = None
         self._pending_match: dict | None = None
         self._pending_since: float = 0.0
         self._consecutive_ng: int = 0
+        self._pending_ng_type: str = ""
         self._consecutive_ok: int = 0
         self._timeout_warned_index: int | None = None
+        self._transition_precondition_elapsed: float | None = None
 
     def load_template(self, sop_template: dict) -> None:
         """动态加载新的 SOP 模板（仅在 IDLE 状态允许）。"""
@@ -107,12 +128,15 @@ class SOPStateMachine:
         self.completed_indices = set()
         self.results = []
         self.start_time = time.time()
-        self._step_start_time = time.time()
+        self.restart_step_timer()
         self._pending_match = None
         self._pending_since = 0.0
         self._consecutive_ng = 0
+        self._pending_ng_type = ""
         self._consecutive_ok = 0
         self._timeout_warned_index = None
+        self._transition_precondition_elapsed = None
+        self.transition_guard.reset()
         logger.info(
             "工单开始: SN={}, SOP={}, 全局检测={}, 连续通过要求={}",
             work_order_sn,
@@ -125,6 +149,16 @@ class SOPStateMachine:
         if self.current_step_index < len(self.steps):
             return self.steps[self.current_step_index]
         return None
+
+    def restart_step_timer(self) -> None:
+        """同时保留审计壁钟时间，并用单调时钟计算节拍。"""
+        self._step_start_time = time.time()
+        self._step_started_monotonic = time.monotonic()
+
+    def step_elapsed_seconds(self) -> float:
+        if self._step_started_monotonic is None:
+            return 0.0
+        return max(0.0, time.monotonic() - self._step_started_monotonic)
 
     def process_action(self, action_result: dict) -> dict:
         if self.status == SOPStatus.STEP_NG:
@@ -146,24 +180,94 @@ class SOPStateMachine:
         matches = action_result.get("matches_expected", False)
         confidence = action_result.get("confidence", 0.0)
         ng_violation = bool(action_result.get("ng_violation", False))
+        evidence_source = str(action_result.get("evidence_source") or "")
+        # 参考序列对齐已在引擎内验证了开始态 -> 过程 -> 结束态的时序转移，
+        # 不再强制它伪造 held/at_target 等动作类别专用字段。
+        reference_transition_verified = evidence_source == "reference_alignment" and bool(
+            action_result.get("matches_expected", False)
+        )
+        transition = (
+            self.transition_guard.evaluate(self.current_step_index, "", action_result)
+            if reference_transition_verified
+            else self.transition_guard.evaluate(
+                self.current_step_index,
+                current_step.action_type,
+                action_result,
+            )
+        )
+        step_elapsed = action_result.get("_step_elapsed_seconds")
+        if (
+            transition.precondition_seen
+            and self._transition_precondition_elapsed is None
+            and isinstance(step_elapsed, (int, float))
+            and not isinstance(step_elapsed, bool)
+        ):
+            self._transition_precondition_elapsed = float(step_elapsed)
+        transition_age = (
+            float(step_elapsed) - self._transition_precondition_elapsed
+            if isinstance(step_elapsed, (int, float))
+            and not isinstance(step_elapsed, bool)
+            and self._transition_precondition_elapsed is not None
+            else None
+        )
+        transition_expired = (
+            not reference_transition_verified
+            and self.transition_guard.enabled
+            and self.transition_guard.requires_transition(current_step.action_type.strip().lower())
+            and self.transition_window_seconds > 0
+            and transition_age is not None
+            and transition_age > self.transition_window_seconds
+        )
+        if matches and confidence >= self.MIN_CONFIDENCE and transition_expired:
+            self._consecutive_ok = 0
+            self._consecutive_ng = 0
+            self._pending_ng_type = ""
+            return {
+                "event": "transition_expired",
+                "message": (
+                    f"动作转移超过 {self.transition_window_seconds:.1f}s 有效窗口，"
+                    "拒绝用后续重复动作补做旧步骤"
+                ),
+                "confidence": confidence,
+                "step_elapsed_seconds": float(step_elapsed),
+                "transition_age_seconds": transition_age,
+                "needs_human_review": True,
+            }
+        if matches and confidence >= self.MIN_CONFIDENCE and not transition.allowed:
+            self._consecutive_ok = 0
+            self._consecutive_ng = 0
+            self._pending_ng_type = ""
+            return {
+                "event": "transition_pending",
+                "message": f"等待步骤状态转移证据: {transition.reason}",
+                "confidence": confidence,
+                "transition_reason": transition.reason,
+            }
         if matches:
             ng_violation = False
 
         if matches and confidence >= self.MIN_CONFIDENCE:
             self._consecutive_ng = 0
             self._consecutive_ok += 1
+            # 几何证据已在 MotionEvidenceEngine 内按 stable_frames 做过时序防抖，
+            # 若再套用 VLM 的连续通过次数，会重复防抖并在暂时遮挡时漏判。
+            required_passes = (
+                1
+                if evidence_source in {"geometry", "reference_alignment"}
+                else self.min_consecutive_pass
+            )
             logger.info(
                 "动作匹配 ({}/{}): 步骤 [{}], conf={:.2f}",
                 self._consecutive_ok,
-                self.min_consecutive_pass,
+                required_passes,
                 current_step.name,
                 confidence,
             )
 
-            if self._consecutive_ok < self.min_consecutive_pass:
+            if self._consecutive_ok < required_passes:
                 return {
                     "event": "matching",
-                    "message": f"动作匹配中 ({self._consecutive_ok}/{self.min_consecutive_pass})",
+                    "message": f"动作匹配中 ({self._consecutive_ok}/{required_passes})",
                     "confidence": confidence,
                 }
 
@@ -178,8 +282,9 @@ class SOPStateMachine:
                 )
             )
             self.current_step_index += 1
-            self._step_start_time = time.time()
+            self.restart_step_timer()
             self._timeout_warned_index = None
+            self._transition_precondition_elapsed = None
             if self.current_step_index >= len(self.steps):
                 self.status = SOPStatus.COMPLETE
                 logger.info("工单完成: SN={}", self.work_order_sn)
@@ -199,13 +304,28 @@ class SOPStateMachine:
             if self._consecutive_ng:
                 logger.info("未检出缺陷，清空连续 NG 计数（步骤 [{}]）", current_step.name)
             self._consecutive_ng = 0
+            self._pending_ng_type = ""
             return {
                 "event": "observing",
                 "message": f"等待中，尚未执行 [{current_step.name}]",
                 "confidence": confidence,
             }
 
-        self._consecutive_ng += 1
+        violation_type = str(action_result.get("violation_type") or "unspecified").strip().lower()
+        if confidence < self.ng_min_confidence:
+            self._consecutive_ng = 0
+            self._pending_ng_type = ""
+            return {
+                "event": "ng_review",
+                "message": f"疑似缺陷但置信度不足 ({confidence:.2f}<{self.ng_min_confidence:.2f})",
+                "confidence": confidence,
+                "violation_type": violation_type,
+            }
+        if violation_type != self._pending_ng_type:
+            self._pending_ng_type = violation_type
+            self._consecutive_ng = 1
+        else:
+            self._consecutive_ng += 1
         if self._consecutive_ng < self.ng_tolerance:
             logger.info(
                 "动作不匹配 ({}/{}): 期望 [{}]，继续观察", self._consecutive_ng, self.ng_tolerance, current_step.name
@@ -214,10 +334,17 @@ class SOPStateMachine:
                 "event": "ng_pending",
                 "message": f"动作不匹配 ({self._consecutive_ng}/{self.ng_tolerance})",
                 "confidence": confidence,
+                "violation_type": violation_type,
             }
         self.status = SOPStatus.STEP_NG
         self._consecutive_ng = 0
-        return {"event": "step_ng", "message": f"动作不匹配: 期望 [{current_step.name}]", "confidence": confidence}
+        self._pending_ng_type = ""
+        return {
+            "event": "step_ng",
+            "message": f"动作不匹配: 期望 [{current_step.name}]",
+            "confidence": confidence,
+            "violation_type": violation_type,
+        }
 
     def process_global_action(self, action_result: dict) -> dict:
         """全局检测模式：操作员可以以任意顺序完成步骤。"""
@@ -274,11 +401,11 @@ class SOPStateMachine:
         if self.status not in (SOPStatus.RUNNING, SOPStatus.STEP_OK):
             return None
         current_step = self.get_current_step()
-        if not current_step or self._step_start_time is None:
+        if not current_step or self._step_started_monotonic is None:
             return None
         if current_step.timeout_seconds <= 0:
             return None
-        elapsed = time.time() - self._step_start_time
+        elapsed = self.step_elapsed_seconds()
         if elapsed <= current_step.timeout_seconds:
             return None
         if self._timeout_warned_index == self.current_step_index:
@@ -302,6 +429,13 @@ class SOPStateMachine:
         }
 
     def override(self, operator_badge: str, reason: str) -> dict:
+        if self.status not in {
+            SOPStatus.RUNNING,
+            SOPStatus.STEP_OK,
+            SOPStatus.STEP_NG,
+            SOPStatus.TIMEOUT,
+        } or not self.work_order_sn:
+            return {"event": "error", "message": "无法放行：当前没有活动工单"}
         current_step = self.get_current_step()
         if not current_step:
             return {"event": "error", "message": "无法放行：无当前步骤"}
@@ -315,8 +449,13 @@ class SOPStateMachine:
             )
         )
         self.current_step_index += 1
-        self._step_start_time = time.time()
+        self.restart_step_timer()
         self._timeout_warned_index = None
+        self._consecutive_ng = 0
+        self._pending_ng_type = ""
+        self._consecutive_ok = 0
+        self._transition_precondition_elapsed = None
+        self.transition_guard.reset()
         self.status = SOPStatus.RUNNING
         logger.warning("强制放行: step={}, badge={}, reason={}", current_step.name, operator_badge, reason)
         if self.current_step_index >= len(self.steps):
@@ -332,8 +471,12 @@ class SOPStateMachine:
         self.work_order_sn = None
         self.start_time = None
         self._step_start_time = None
+        self._step_started_monotonic = None
         self._pending_match = None
         self._pending_since = 0.0
         self._consecutive_ng = 0
+        self._pending_ng_type = ""
         self._consecutive_ok = 0
         self._timeout_warned_index = None
+        self._transition_precondition_elapsed = None
+        self.transition_guard.reset()

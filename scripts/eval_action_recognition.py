@@ -125,6 +125,9 @@ class EvalConfig:
     gate_cooldown: float | None
     adaptive_window: bool = True
     truth_grace_seconds: float = 1.0
+    transition_guard_enabled: bool = True
+    transition_window_seconds: float = 8.0
+    ng_min_confidence: float = 0.85
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -214,12 +217,39 @@ class MockVLM:
         truth = truth_at(self._intervals, self.timestamp)
         expected = sop_context.get("current_step_index", 0)
         match = truth == expected
+        steps = sop_context.get("steps") or []
+        action_type = ""
+        if 0 <= expected < len(steps):
+            action_type = str(steps[expected].get("action_type", "")).strip().lower()
+        if action_type in {"pick", "pickup", "pick_up", "take", "grab"}:
+            object_state = {
+                "visible": True,
+                "held": match,
+                "touching_surface": not match,
+                "at_target": None,
+            }
+        elif action_type in {"place", "put", "put_down", "drop", "release", "unload"}:
+            object_state = {
+                "visible": True,
+                "held": not match,
+                "touching_surface": match,
+                "at_target": match,
+            }
+        else:
+            object_state = {
+                "visible": True,
+                "held": None,
+                "touching_surface": None,
+                "at_target": match,
+            }
         return {
             "action": f"mock(truth={truth})",
             "matches_expected": match,
             "matched_step": truth,
             "idle": not match,
             "ng_violation": False,
+            "violation_type": "none",
+            "object_state": object_state,
             "confidence": 0.95 if match else 0.1,
         }
 
@@ -235,6 +265,9 @@ def build_state_machine(
         ng_tolerance=cfg.ng_tolerance,
         global_detect=global_detect,
         min_consecutive_pass=cfg.min_consecutive_pass,
+        transition_guard_enabled=cfg.transition_guard_enabled,
+        transition_window_seconds=cfg.transition_window_seconds,
+        ng_min_confidence=cfg.ng_min_confidence,
     )
     fsm.MIN_CONFIDENCE = cfg.min_confidence
     return fsm
@@ -274,6 +307,7 @@ def replay(
     keyframe_count = 0
     frame_index = 0
     last_submit_at = 0.0
+    step_started_at = 0.0
     trace = open(trace_path, "w", encoding="utf-8") if trace_path else None
 
     try:
@@ -341,6 +375,7 @@ def replay(
             t0 = time.perf_counter()
             action = vlm.classify_action(sequence, sop_ctx)
             infer_ms = (time.perf_counter() - t0) * 1000
+            action["_step_elapsed_seconds"] = max(0.0, timestamp - step_started_at)
 
             result = (
                 fsm.process_global_action(action)
@@ -385,6 +420,7 @@ def replay(
                     false_advances += 1
                 sampler.reset()
                 gate.reset()
+                step_started_at = timestamp
 
             if fsm.status in (SOPStatus.STEP_NG, SOPStatus.TIMEOUT):
                 # 评测需跑完整段视频，NG/超时不停线，改为继续观察当前步骤
@@ -419,6 +455,18 @@ def _prf(tp: int, fp: int, fn: int) -> dict[str, float]:
     }
 
 
+def _percentile(values: list[float], percentile: float) -> float | None:
+    """不引入额外依赖的线性插值分位数。"""
+    if not values:
+        return None
+    ordered = sorted(values)
+    position = (len(ordered) - 1) * min(1.0, max(0.0, percentile))
+    lower = int(position)
+    upper = min(lower + 1, len(ordered) - 1)
+    fraction = position - lower
+    return ordered[lower] + (ordered[upper] - ordered[lower]) * fraction
+
+
 def summarize(
     calls: list[CallRecord], outcomes: list[StepOutcome], stats: dict
 ) -> dict[str, Any]:
@@ -431,6 +479,17 @@ def summarize(
     overall["accuracy"] = (
         round((counts["TP"] + counts["TN"]) / total, 4) if total else 0.0
     )
+    negatives = counts["TN"] + counts["FP"]
+    positives = counts["TP"] + counts["FN"]
+    specificity = counts["TN"] / negatives if negatives else 0.0
+    overall["specificity"] = round(specificity, 4)
+    overall["false_positive_rate"] = (
+        round(counts["FP"] / negatives, 4) if negatives else 0.0
+    )
+    overall["false_negative_rate"] = (
+        round(counts["FN"] / positives, 4) if positives else 0.0
+    )
+    overall["balanced_accuracy"] = round((overall["recall"] + specificity) / 2, 4)
 
     per_step: dict[str, Any] = {}
     for step_idx in sorted({c.expected_step for c in calls}):
@@ -443,11 +502,24 @@ def summarize(
         }
 
     latencies = [o.latency for o in outcomes if o.latency is not None]
+    triggered = sum(1 for o in outcomes if o.triggered_at is not None)
+    truth_step_count = len(outcomes)
+    premature_advances = sum(1 for latency in latencies if latency < 0)
     step_level = {
-        "truth_steps": len(outcomes),
-        "triggered": sum(1 for o in outcomes if o.triggered_at is not None),
+        "truth_steps": truth_step_count,
+        "triggered": triggered,
         "missed": [o.step_index for o in outcomes if o.triggered_at is None],
+        "completion_rate": round(triggered / truth_step_count, 4)
+        if truth_step_count
+        else 0.0,
+        "miss_rate": round((truth_step_count - triggered) / truth_step_count, 4)
+        if truth_step_count
+        else 0.0,
         "false_advances": stats["false_advances"],
+        "false_advance_rate": round(stats["false_advances"] / triggered, 4)
+        if triggered
+        else 0.0,
+        "premature_advances": premature_advances,
         "latency_seconds": {
             "mean": round(sum(latencies) / len(latencies), 2) if latencies else None,
             "max": round(max(latencies), 2) if latencies else None,
@@ -472,6 +544,7 @@ def summarize(
             "keyframes": stats["keyframes"],
             "frames_read": stats["frames_read"],
             "avg_infer_ms": round(sum(infer) / len(infer), 1) if infer else None,
+            "p95_infer_ms": round(_percentile(infer, 0.95), 1) if infer else None,
             "max_infer_ms": round(max(infer), 1) if infer else None,
             "avg_frames_per_call": round(
                 sum(c.frame_count for c in calls) / len(calls), 2
@@ -481,6 +554,9 @@ def summarize(
         },
         "failed_calls": {
             "count": len(failed),
+            "rate": round(len(failed) / (len(calls) + len(failed)), 4)
+            if calls or failed
+            else 0.0,
             "samples": [f.error[:120] for f in failed[:3]],
         },
         "gate_reasons": stats["gate_reasons"],
@@ -496,8 +572,11 @@ def print_report(label: str, cfg: EvalConfig, summary: dict) -> None:
     print(
         f"配置  窗口={cfg.frame_window}帧×{cfg.frame_interval}s  参考图={'开' if cfg.use_reference else '关'}"
         f"  自适应={'开' if cfg.adaptive_window else '关'}"
+        f"  转移门控={'开' if cfg.transition_guard_enabled else '关'}"
+        f"  转移窗口={cfg.transition_window_seconds}s"
         f"  时间宽限={cfg.truth_grace_seconds}s"
-        f"  阈值={cfg.min_confidence}  连续通过={cfg.min_consecutive_pass}  温度={cfg.temperature}"
+        f"  OK阈值={cfg.min_confidence}  NG阈值={cfg.ng_min_confidence}"
+        f"  连续通过={cfg.min_consecutive_pass}  温度={cfg.temperature}"
     )
     print(f"模型  YOLO={cfg.yolo_model}  VLM={cfg.vlm_model}")
 
@@ -508,6 +587,10 @@ def print_report(label: str, cfg: EvalConfig, summary: dict) -> None:
     )
     print(
         f"  precision={d['precision']}  recall={d['recall']}  f1={d['f1']}  accuracy={d['accuracy']}"
+    )
+    print(
+        f"  FPR={d['false_positive_rate']}  FNR={d['false_negative_rate']}  "
+        f"specificity={d['specificity']}  balanced_accuracy={d['balanced_accuracy']}"
     )
 
     print("\n各期望步骤")
@@ -524,13 +607,21 @@ def print_report(label: str, cfg: EvalConfig, summary: dict) -> None:
     print(
         f"  真值步骤 {s['truth_steps']}，成功触发 {s['triggered']}，漏判 {s['missed'] or '无'}"
     )
-    print(f"  误推进 {s['false_advances']} 次")
+    print(
+        f"  完成率 {s['completion_rate']}，漏判率 {s['miss_rate']}，"
+        f"误推进 {s['false_advances']} 次（率 {s['false_advance_rate']}），"
+        f"提前推进 {s['premature_advances']} 次"
+    )
     lat = s["latency_seconds"]
-    print(f"  触发延迟 平均 {lat['mean']}s，最大 {lat['max']}s")
+    mean_latency = f"{lat['mean']}s" if lat["mean"] is not None else "N/A"
+    max_latency = f"{lat['max']}s" if lat["max"] is not None else "N/A"
+    print(f"  触发延迟 平均 {mean_latency}，最大 {max_latency}")
 
     failed = summary["failed_calls"]
     if failed["count"]:
-        print(f"\n⚠ {failed['count']} 次 VLM 推理失败，已排除在指标外")
+        print(
+            f"\n⚠ {failed['count']} 次 VLM 推理失败（率 {failed['rate']}），已排除在指标外"
+        )
         for sample in failed["samples"]:
             print(f"    {sample}")
 
@@ -539,7 +630,8 @@ def print_report(label: str, cfg: EvalConfig, summary: dict) -> None:
         f"  VLM 调用 {p['vlm_calls']} 次（关键帧 {p['keyframes']} / 总帧 {p['frames_read']}）"
     )
     print(
-        f"  平均 {p['avg_infer_ms']}ms，峰值 {p['max_infer_ms']}ms，每次 {p['avg_frames_per_call']} 帧"
+        f"  平均 {p['avg_infer_ms']}ms，P95 {p['p95_infer_ms']}ms，"
+        f"峰值 {p['max_infer_ms']}ms，每次 {p['avg_frames_per_call']} 帧"
     )
     print(f"  跑完整段并 COMPLETE: {'是' if summary['reached_complete'] else '否'}")
 
@@ -577,6 +669,23 @@ def main() -> None:
     )
     parser.add_argument("--min-pass", type=int, default=3, help="连续通过帧数要求")
     parser.add_argument("--ng-tolerance", type=int, default=5)
+    parser.add_argument(
+        "--ng-min-confidence",
+        type=float,
+        default=0.85,
+        help="明确 NG 才累计停线的最低置信度",
+    )
+    parser.add_argument(
+        "--no-transition-guard",
+        action="store_true",
+        help="关闭前置态→完成态转移证据门控，仅用于 A/B 对比",
+    )
+    parser.add_argument(
+        "--transition-window",
+        type=float,
+        default=8.0,
+        help="动作步骤从开始观察到自动完成的最长有效秒数；超时后需人工处理",
+    )
     parser.add_argument(
         "--stride", type=int, default=1, help="每 N 帧处理一帧，加速回放"
     )
@@ -634,6 +743,9 @@ def main() -> None:
         gate_cooldown=args.gate_cooldown,
         adaptive_window=not args.no_adaptive_window,
         truth_grace_seconds=max(0.0, args.truth_grace),
+        transition_guard_enabled=not args.no_transition_guard,
+        transition_window_seconds=max(0.0, args.transition_window),
+        ng_min_confidence=min(1.0, max(0.0, args.ng_min_confidence)),
     )
 
     args.out_dir.mkdir(parents=True, exist_ok=True)

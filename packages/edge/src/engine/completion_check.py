@@ -1,62 +1,277 @@
-"""完工视觉比对检测器"""
+"""完工视觉比对检测器。
+
+先在产品 ROI 内做亮度归一化和几何对齐，再综合灰度相关性、边缘重合度与
+绝对差异。高分且 VLM 同意才 PASS，灰区或模型分歧进入 REVIEW，避免轻微机位、
+光照变化直接造成误报，也避免背景相似掩盖小范围装配缺陷。
+"""
+
+from __future__ import annotations
+
+import base64
+import math
+from pathlib import Path
+from typing import Sequence
 
 import cv2
+import numpy as np
 from loguru import logger
+
+
+Roi = tuple[float, float, float, float]
 
 
 class VisualInspector:
     MAX_WIDTH = 640
     MAX_HEIGHT = 480
-    # matchTemplate(TM_CCOEFF_NORMED) 的 max_val 需超过此阈值才与 VLM 联合判 PASS；
-    # 低于 SIMILARITY_THRESHOLD * 0.5 视为模板匹配不可信，不再调用 VLM。
-    SIMILARITY_THRESHOLD = 0.7
+    PASS_THRESHOLD = 0.82
+    REVIEW_THRESHOLD = 0.58
+    SIMILARITY_THRESHOLD = PASS_THRESHOLD
 
-    def __init__(self, vlm_client, yolo_detector) -> None:
+    def __init__(
+        self,
+        vlm_client,
+        yolo_detector,
+        *,
+        allowed_root: str | Path | None = None,
+        pass_threshold: float = PASS_THRESHOLD,
+        review_threshold: float = REVIEW_THRESHOLD,
+    ) -> None:
         self.vlm = vlm_client
         self.detector = yolo_detector
+        self.allowed_root = (
+            Path(allowed_root).resolve()
+            if allowed_root is not None
+            else Path(__file__).resolve().parents[4] / "data"
+        )
+        self.pass_threshold = float(pass_threshold)
+        self.review_threshold = float(review_threshold)
+        if not 0.0 <= self.review_threshold < self.pass_threshold <= 1.0:
+            raise ValueError("完工比对阈值需满足 0 <= review < pass <= 1")
 
-    def inspect(self, frame, reference_image_path: str, check_items: list[str]) -> dict:
-        from pathlib import Path
-        rp = Path(reference_image_path).resolve()
-        allowed_root = Path(__file__).resolve().parents[3] / "data"
-        try:
-            rp.relative_to(allowed_root)
-        except ValueError:
-            return {"result": "ERROR", "message": f"参考图路径不在允许目录内: {rp}"}
-        ref_image = cv2.imread(str(rp))
-        if ref_image is None:
-            return {"result": "ERROR", "message": "参考图加载失败"}
-        resize_wh = (self.MAX_WIDTH, self.MAX_HEIGHT)
-        gray_frame = cv2.cvtColor(cv2.resize(frame, resize_wh), cv2.COLOR_BGR2GRAY)
-        gray_ref = cv2.cvtColor(cv2.resize(ref_image, resize_wh), cv2.COLOR_BGR2GRAY)
-        if gray_frame.shape != gray_ref.shape:
-            logger.error("完工比对尺寸不一致: frame={} ref={}", gray_frame.shape, gray_ref.shape)
-            return {"result": "ERROR", "message": "参考图与当前帧尺寸不一致"}
-        match_map = cv2.matchTemplate(gray_frame, gray_ref, cv2.TM_CCOEFF_NORMED)
-        max_val = float(match_map.max())
-        # 远低于通过阈值时，模板匹配结果不可信，直接 NG，避免浪费 VLM 调用
-        if max_val < self.SIMILARITY_THRESHOLD * 0.5:
-            return {
-                "result": "FAIL",
-                "similarity_score": max_val,
-                "vlm_analysis": None,
-                "detected_features": [],
-                "check_items": check_items,
-                "message": "模板相似度过低，未进行 VLM 判定",
+    def inspect(
+        self,
+        frame: np.ndarray,
+        reference_image_path: str | Sequence[str],
+        check_items: list[str],
+        *,
+        roi: Roi | None = None,
+    ) -> dict:
+        references = self._load_references(reference_image_path)
+        if isinstance(references, dict):
+            return references
+        if frame is None or not getattr(frame, "size", 0):
+            return {"result": "ERROR", "message": "当前完工图为空"}
+
+        scored: list[dict] = []
+        for path, ref_image in references:
+            try:
+                current_roi = self._crop_roi(frame, roi)
+                reference_roi = self._crop_roi(ref_image, roi)
+            except ValueError as exc:
+                return {"result": "ERROR", "message": str(exc)}
+            current, reference, alignment = self._prepare_pair(current_roi, reference_roi)
+            score_parts = self._similarity_components(current, reference)
+            scored.append(
+                {
+                    "path": str(path),
+                    "score": score_parts["combined"],
+                    "components": score_parts,
+                    "alignment": alignment,
+                    "current": current,
+                    "reference": reference,
+                }
+            )
+
+        best = max(scored, key=lambda item: item["score"])
+        score = float(best["score"])
+        public_scores = [
+            {
+                "reference": item["path"],
+                "score": round(float(item["score"]), 4),
+                "components": item["components"],
+                "alignment": item["alignment"],
             }
-        detections = self.detector.detect(frame)
+            for item in scored
+        ]
+
+        if score < self.review_threshold:
+            return self._result(
+                "FAIL",
+                score,
+                check_items,
+                public_scores,
+                message="对齐后的产品区域与所有标准参考差异明显",
+            )
+
+        vlm_result = self._vlm_compare(best["current"], best["reference"], check_items)
+        vlm_ok = bool(vlm_result.get("matches_expected", False))
+        vlm_error = bool(vlm_result.get("error"))
+        if score >= self.pass_threshold and vlm_ok and not vlm_error:
+            result = "PASS"
+            message = "视觉相似度与语义复核均通过"
+        elif vlm_error:
+            result = "REVIEW"
+            message = "视觉比对已完成，但语义复核失败，需人工确认"
+        elif score >= self.pass_threshold:
+            result = "REVIEW"
+            message = "视觉相似度较高但语义复核不一致，需人工确认"
+        else:
+            result = "REVIEW"
+            message = "视觉相似度处于灰区，需人工确认"
+
+        detections = self.detector.detect(frame) if self.detector is not None else []
+        return self._result(
+            result,
+            score,
+            check_items,
+            public_scores,
+            message=message,
+            vlm_analysis=vlm_result,
+            detected_features=[getattr(d, "class_name", "") for d in detections],
+        )
+
+    def _load_references(self, raw_paths: str | Sequence[str]) -> list[tuple[Path, np.ndarray]] | dict:
+        paths = [raw_paths] if isinstance(raw_paths, str) else list(raw_paths)
+        if not paths:
+            return {"result": "ERROR", "message": "未配置标准参考图"}
+        loaded: list[tuple[Path, np.ndarray]] = []
+        for raw in paths:
+            path = Path(raw).resolve()
+            try:
+                path.relative_to(self.allowed_root)
+            except ValueError:
+                return {"result": "ERROR", "message": f"参考图路径不在允许目录内: {path}"}
+            image = cv2.imread(str(path))
+            if image is None:
+                return {"result": "ERROR", "message": f"参考图加载失败: {path.name}"}
+            loaded.append((path, image))
+        return loaded
+
+    @classmethod
+    def _prepare_pair(cls, current: np.ndarray, reference: np.ndarray) -> tuple[np.ndarray, np.ndarray, dict]:
+        target_size = cls._bounded_size(reference.shape[1], reference.shape[0])
+        ref = cv2.resize(reference, target_size, interpolation=cv2.INTER_AREA)
+        cur = cv2.resize(current, target_size, interpolation=cv2.INTER_AREA)
+        aligned, alignment = cls._align_ecc(cur, ref)
+        return aligned, ref, alignment
+
+    @classmethod
+    def _bounded_size(cls, width: int, height: int) -> tuple[int, int]:
+        scale = min(cls.MAX_WIDTH / width, cls.MAX_HEIGHT / height, 1.0)
+        return max(16, int(round(width * scale))), max(16, int(round(height * scale)))
+
+    @staticmethod
+    def _crop_roi(image: np.ndarray, roi: Roi | None) -> np.ndarray:
+        if roi is None:
+            return image
+        height, width = image.shape[:2]
+        x1, y1, x2, y2 = roi
+        if max(abs(v) for v in roi) <= 1.0:
+            x1, x2 = x1 * width, x2 * width
+            y1, y2 = y1 * height, y2 * height
+        x1i, y1i = max(0, int(round(x1))), max(0, int(round(y1)))
+        x2i, y2i = min(width, int(round(x2))), min(height, int(round(y2)))
+        if x2i - x1i < 16 or y2i - y1i < 16:
+            raise ValueError("完工比对 ROI 无效或过小")
+        return image[y1i:y2i, x1i:x2i]
+
+    @staticmethod
+    def _gray_normalized(image: np.ndarray) -> np.ndarray:
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
+        return cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
+
+    @classmethod
+    def _align_ecc(cls, current: np.ndarray, reference: np.ndarray) -> tuple[np.ndarray, dict]:
+        current_gray = cls._gray_normalized(current)
+        reference_gray = cls._gray_normalized(reference)
+        warp = np.eye(2, 3, dtype=np.float32)
+        criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 60, 1e-5)
+        try:
+            correlation, warp = cv2.findTransformECC(
+                reference_gray.astype(np.float32) / 255.0,
+                current_gray.astype(np.float32) / 255.0,
+                warp,
+                cv2.MOTION_EUCLIDEAN,
+                criteria,
+            )
+            aligned = cv2.warpAffine(
+                current,
+                warp,
+                (reference.shape[1], reference.shape[0]),
+                flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+                borderMode=cv2.BORDER_REFLECT,
+            )
+            return aligned, {"used": True, "ecc": round(float(correlation), 4)}
+        except cv2.error as exc:
+            logger.debug("ECC 对齐失败，回退到缩放后直接比较: {}", exc)
+            return current, {"used": False, "ecc": None}
+
+    @classmethod
+    def _similarity_components(cls, current: np.ndarray, reference: np.ndarray) -> dict[str, float]:
+        cur = cls._gray_normalized(current)
+        ref = cls._gray_normalized(reference)
+        correlation = float(cv2.matchTemplate(cur, ref, cv2.TM_CCOEFF_NORMED)[0, 0])
+        if not math.isfinite(correlation):
+            correlation = 1.0 if np.array_equal(cur, ref) else 0.0
+        correlation = min(1.0, max(0.0, correlation))
+
+        cur_edges = cv2.Canny(cur, 60, 160) > 0
+        ref_edges = cv2.Canny(ref, 60, 160) > 0
+        edge_total = int(cur_edges.sum() + ref_edges.sum())
+        edge_dice = 1.0 if edge_total == 0 and np.array_equal(cur, ref) else 0.0
+        if edge_total:
+            edge_dice = 2.0 * float(np.logical_and(cur_edges, ref_edges).sum()) / edge_total
+
+        absolute = 1.0 - float(np.mean(cv2.absdiff(cur, ref))) / 255.0
+        # JPEG 与亚像素对齐会让细边缘轻微错位，边缘项只作缺件/轮廓变化的辅助证据。
+        combined = 0.55 * correlation + 0.15 * edge_dice + 0.30 * absolute
+        return {
+            "correlation": round(correlation, 4),
+            "edge_dice": round(edge_dice, 4),
+            "absolute": round(absolute, 4),
+            "combined": round(min(1.0, max(0.0, combined)), 4),
+        }
+
+    def _vlm_compare(self, current: np.ndarray, reference: np.ndarray, check_items: list[str]) -> dict:
+        if self.vlm is None:
+            return {"matches_expected": False, "confidence": 0.0, "error": "vlm_unavailable"}
+        ok, buffer = cv2.imencode(".jpg", reference, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        if not ok:
+            return {"matches_expected": False, "confidence": 0.0, "error": "reference_encode_failed"}
+        reference_b64 = base64.b64encode(buffer).decode("ascii")
         items_desc = "\n".join(f"- {item}" for item in check_items)
         prompt_ctx = {
-            "steps": [{"name": "完工检验", "description": f"对比参考图与实际完工图，检查:\n{items_desc}"}],
+            "steps": [
+                {
+                    "name": "完工检验",
+                    "description": f"对比标准参考图与当前完工图，逐项检查:\n{items_desc}",
+                    "action_type": "inspect",
+                    "ok_criteria": "所有检查项均与标准参考一致且无可见缺陷",
+                    "ng_criteria": "检查项缺失、错装、偏位、破损或外观异常",
+                    "reference_frame_b64": reference_b64,
+                }
+            ],
             "current_step_index": 0,
         }
-        vlm_result = self.vlm.classify_action([frame, ref_image], prompt_ctx)
-        similarity = max_val
-        passed = vlm_result.get("matches_expected", False) and similarity > self.SIMILARITY_THRESHOLD
+        return self.vlm.classify_action([current], prompt_ctx)
+
+    @staticmethod
+    def _result(
+        result: str,
+        score: float,
+        check_items: list[str],
+        reference_scores: list[dict],
+        *,
+        message: str,
+        vlm_analysis: dict | None = None,
+        detected_features: list[str] | None = None,
+    ) -> dict:
         return {
-            "result": "PASS" if passed else "FAIL",
-            "similarity_score": similarity,
-            "vlm_analysis": vlm_result,
-            "detected_features": [d.class_name for d in detections],
+            "result": result,
+            "similarity_score": round(score, 4),
+            "vlm_analysis": vlm_analysis,
+            "detected_features": detected_features or [],
             "check_items": check_items,
+            "reference_scores": reference_scores,
+            "message": message,
         }

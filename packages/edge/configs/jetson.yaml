@@ -2,8 +2,10 @@
 camera:
   use_gstreamer: true
 
-yolo:
-  device: "cuda:0"
+detector:
+  backend: "yolox"
+  # ONNX Runtime 会在安装 CUDA provider 时自动优先使用 GPU。
+  model_path: "models/yolo/yolox_tiny.onnx"
 
 vlm:
   model: "qwen3-vl:8b-instruct"

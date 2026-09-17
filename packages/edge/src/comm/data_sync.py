@@ -77,6 +77,7 @@ class SyncTask:
     priority: int
     seq: int
     payload: dict[str, Any] = field(compare=False)
+    store_id: int | None = field(default=None, compare=False)
 
 
 class OfflineDataSync:
@@ -100,15 +101,37 @@ class OfflineDataSync:
         self._has_data = threading.Event()
         self._thread: threading.Thread | None = None
 
-    def enqueue(self, priority: Priority, payload: dict[str, Any]) -> None:
+    def enqueue(
+        self,
+        priority: Priority,
+        payload: dict[str, Any],
+        *,
+        persist: bool = True,
+        store_id: int | None = None,
+    ) -> None:
+        if persist and self._dead_letter_store:
+            store_id = self._dead_letter_store.save_sync_task(
+                int(priority),
+                payload,
+                object_path=payload.get("local_path"),
+            )
         with self._lock:
             self._seq += 1
-            heapq.heappush(self._queue, SyncTask(priority=int(priority), seq=self._seq, payload=payload))
+            heapq.heappush(
+                self._queue,
+                SyncTask(
+                    priority=int(priority),
+                    seq=self._seq,
+                    payload=payload,
+                    store_id=store_id,
+                ),
+            )
         self._has_data.set()
         logger.debug("入队补传任务 priority={} payload_keys={}", priority.name, list(payload))
 
     def start_worker(self) -> None:
         self._stop.clear()
+        self._restore_pending_tasks()
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
 
@@ -128,6 +151,8 @@ class OfflineDataSync:
                 if task.priority == Priority.P3:
                     time.sleep(0.05)
                 self._sender(task.payload)
+                if task.store_id is not None and self._dead_letter_store:
+                    self._dead_letter_store.delete_sync_task(task.store_id)
             except Exception as e:
                 retries = getattr(task, "_retries", 0) + 1
                 if retries >= MAX_SEND_RETRIES:
@@ -156,8 +181,12 @@ class OfflineDataSync:
             except (json.JSONDecodeError, TypeError) as e:
                 logger.warning("死信 payload 解析失败 id={}: {}", row.get("id"), e)
                 continue
-            self.enqueue(Priority(int(row["priority"])), payload)
-            store.mark_sync_queue_status(int(row["id"]), "retried")
+            self.enqueue(
+                Priority(int(row["priority"])),
+                payload,
+                persist=False,
+                store_id=int(row["id"]),
+            )
             n += 1
         return n
 
@@ -166,9 +195,19 @@ class OfflineDataSync:
         logger.error("补传任务超过最大重试次数，已写入死信队列: {}", err)
         if self._dead_letter_store:
             try:
-                self._dead_letter_store.save_sync_dead_letter(
-                    task.priority, task.payload, last_error=str(err), object_path=task.payload.get("local_path")
-                )
+                if task.store_id is not None:
+                    self._dead_letter_store.mark_sync_task_dead_letter(
+                        task.store_id,
+                        payload=task.payload,
+                        last_error=str(err),
+                    )
+                else:
+                    self._dead_letter_store.save_sync_dead_letter(
+                        task.priority,
+                        task.payload,
+                        last_error=str(err),
+                        object_path=task.payload.get("local_path"),
+                    )
             except Exception as ex:
                 logger.critical("死信写入 SQLite 失败: {}", ex)
                 try:
@@ -221,3 +260,24 @@ class OfflineDataSync:
             if not self._queue:
                 return None
             return heapq.heappop(self._queue)
+
+    def _restore_pending_tasks(self) -> None:
+        if not self._dead_letter_store:
+            return
+        with self._lock:
+            queued_store_ids = {task.store_id for task in self._queue if task.store_id is not None}
+        restored = 0
+        for row in self._dead_letter_store.list_pending_sync_tasks():
+            store_id = int(row["id"])
+            if store_id in queued_store_ids:
+                continue
+            try:
+                payload = json.loads(row["payload"])
+                priority = Priority(int(row["priority"]))
+            except (ValueError, TypeError, json.JSONDecodeError) as exc:
+                logger.warning("待补传任务解析失败 id={}: {}", store_id, exc)
+                continue
+            self.enqueue(priority, payload, persist=False, store_id=store_id)
+            restored += 1
+        if restored:
+            logger.info("已恢复 {} 条未完成补传任务", restored)

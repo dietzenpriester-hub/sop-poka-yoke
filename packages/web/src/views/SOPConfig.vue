@@ -15,16 +15,34 @@ interface SOPStep {
   action_type: string;
   timeout_seconds: number;
   is_optional: boolean;
+  evidence_mode: "vlm" | "hybrid" | "geometry";
+  object_class: string;
+  detection_classes: string[];
+  source_roi: number[];
+  target_roi: number[];
+  /** 保留用户尚未输入完整的 ROI 文本，不提交到 API */
+  source_roi_text: string;
+  target_roi_text: string;
+  min_displacement: number;
+  stable_frames: number;
+  allow_disappearance: boolean;
 }
 
 const ACTION_TYPE_OPTIONS = [
-  "目视检查",
-  "扫码验证",
-  "工具操作",
-  "装配",
-  "测量",
-  "其他",
+  { label: "取起", value: "pick" },
+  { label: "放置", value: "place" },
+  { label: "目视检查", value: "inspect" },
+  { label: "扫码验证", value: "scan" },
+  { label: "拧紧", value: "fasten" },
+  { label: "装配", value: "assemble" },
+  { label: "其他", value: "other" },
 ] as const;
+
+function normalizeRoi(value: unknown): number[] {
+  if (!Array.isArray(value) || value.length !== 4) return [];
+  const values = value.map(Number);
+  return values.every(Number.isFinite) ? values : [];
+}
 
 function normalizeStep(raw: Record<string, unknown>): SOPStep {
   const name = typeof raw.name === "string" ? raw.name : "";
@@ -35,10 +53,23 @@ function normalizeStep(raw: Record<string, unknown>): SOPStep {
       ? raw.timeout_seconds
       : 60;
   const is_optional = typeof raw.is_optional === "boolean" ? raw.is_optional : false;
+  const evidence_mode = ["vlm", "hybrid", "geometry"].includes(String(raw.evidence_mode))
+    ? (raw.evidence_mode as SOPStep["evidence_mode"])
+    : "vlm";
+  const object_class = typeof raw.object_class === "string" ? raw.object_class : "";
+  const dc = raw.detection_classes;
+  const detection_classes = Array.isArray(dc)
+    ? dc.filter((x): x is string => typeof x === "string")
+    : [];
+  const min_displacement = typeof raw.min_displacement === "number" ? raw.min_displacement : 0.06;
+  const stable_frames = typeof raw.stable_frames === "number" ? raw.stable_frames : 3;
+  const allow_disappearance = raw.allow_disappearance === true;
   const ro = raw.required_objects;
   const required_objects = Array.isArray(ro)
     ? ro.filter((x): x is string => typeof x === "string")
     : [];
+  const source_roi = normalizeRoi(raw.source_roi);
+  const target_roi = normalizeRoi(raw.target_roi);
   return {
     clientKey: crypto.randomUUID(),
     name,
@@ -47,6 +78,16 @@ function normalizeStep(raw: Record<string, unknown>): SOPStep {
     action_type,
     timeout_seconds,
     is_optional,
+    evidence_mode,
+    object_class,
+    detection_classes,
+    source_roi,
+    target_roi,
+    source_roi_text: source_roi.join(", "),
+    target_roi_text: target_roi.join(", "),
+    min_displacement,
+    stable_frames,
+    allow_disappearance,
   };
 }
 
@@ -59,6 +100,16 @@ function emptyStep(): SOPStep {
     action_type: "",
     timeout_seconds: 60,
     is_optional: false,
+    evidence_mode: "vlm",
+    object_class: "",
+    detection_classes: [],
+    source_roi: [],
+    target_roi: [],
+    source_roi_text: "",
+    target_roi_text: "",
+    min_displacement: 0.06,
+    stable_frames: 3,
+    allow_disappearance: false,
   };
 }
 
@@ -93,6 +144,13 @@ function setRequiredObjectsFromInput(step: SOPStep, value: string): void {
     .split(/[,，]/)
     .map((s) => s.trim())
     .filter(Boolean);
+}
+
+function setRoiFromInput(step: SOPStep, field: "source_roi" | "target_roi", value: string): void {
+  const textField = field === "source_roi" ? "source_roi_text" : "target_roi_text";
+  step[textField] = value;
+  const values = value.split(/[,，]/).map((s) => Number(s.trim()));
+  step[field] = values.length === 4 && values.every(Number.isFinite) ? values : [];
 }
 
 async function loadTemplates() {
@@ -184,6 +242,14 @@ function buildSavePayload() {
       action_type: s.action_type,
       timeout_seconds: s.timeout_seconds,
       is_optional: s.is_optional,
+      evidence_mode: s.evidence_mode,
+      object_class: s.object_class.trim(),
+      detection_classes: s.detection_classes,
+      source_roi: s.source_roi,
+      target_roi: s.target_roi,
+      min_displacement: s.min_displacement,
+      stable_frames: s.stable_frames,
+      allow_disappearance: s.allow_disappearance,
     })),
   };
 }
@@ -209,6 +275,24 @@ async function handleSave(): Promise<void> {
       return;
     }
     s.name = s.name.trim();
+    if (s.evidence_mode !== "vlm") {
+      if (!s.object_class.trim()) {
+        ElMessage.warning(`步骤 ${i + 1} 使用轨迹判定时必须配置目标类别`);
+        return;
+      }
+      if (s.action_type === "pick" && s.source_roi.length !== 4) {
+        ElMessage.warning(`步骤 ${i + 1} 的取起动作必须配置有效源 ROI`);
+        return;
+      }
+      if (s.action_type === "place" && s.target_roi.length !== 4) {
+        ElMessage.warning(`步骤 ${i + 1} 的放置动作必须配置有效目标 ROI`);
+        return;
+      }
+      if (!["pick", "place"].includes(s.action_type)) {
+        ElMessage.warning(`步骤 ${i + 1} 当前只有取起和放置支持轨迹判定`);
+        return;
+      }
+    }
   }
 
   try {
@@ -342,9 +426,9 @@ onMounted(loadTemplates);
             <el-select v-model="step.action_type" placeholder="选择类型" clearable style="width: 100%">
               <el-option
                 v-for="opt in ACTION_TYPE_OPTIONS"
-                :key="opt"
-                :label="opt"
-                :value="opt"
+                :key="opt.value"
+                :label="opt.label"
+                :value="opt.value"
               />
             </el-select>
           </el-form-item>
@@ -361,6 +445,61 @@ onMounted(loadTemplates);
               @update:model-value="(v: string) => setRequiredObjectsFromInput(step, v ?? '')"
             />
           </el-form-item>
+          <el-form-item label="判定证据" :label-width="90">
+            <el-select v-model="step.evidence_mode" style="width: 100%">
+              <el-option label="VLM（兼容模式）" value="vlm" />
+              <el-option label="轨迹主判 + VLM复核" value="hybrid" />
+              <el-option label="仅轨迹主判" value="geometry" />
+            </el-select>
+          </el-form-item>
+          <template v-if="step.evidence_mode !== 'vlm'">
+            <el-form-item label="目标类别" :label-width="90">
+              <el-select v-model="step.object_class" filterable allow-create style="width: 100%" placeholder="cup 或 cell phone">
+                <el-option label="水杯 (cup)" value="cup" />
+                <el-option label="手机 (cell phone)" value="cell phone" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="检测别名" :label-width="90">
+              <el-select
+                v-model="step.detection_classes"
+                multiple
+                filterable
+                allow-create
+                default-first-option
+                style="width: 100%"
+                placeholder="可选：现场模型实际输出类别"
+              >
+                <el-option label="cup" value="cup" />
+                <el-option label="bottle" value="bottle" />
+                <el-option label="cell phone" value="cell phone" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="源 ROI" :label-width="90">
+              <el-input
+                :model-value="step.source_roi_text"
+                placeholder="归一化 x1,y1,x2,y2；取起步骤必填"
+                @update:model-value="(v: string) => setRoiFromInput(step, 'source_roi', v ?? '')"
+              />
+            </el-form-item>
+            <el-form-item label="目标 ROI" :label-width="90">
+              <el-input
+                :model-value="step.target_roi_text"
+                placeholder="归一化 x1,y1,x2,y2；放置步骤必填"
+                @update:model-value="(v: string) => setRoiFromInput(step, 'target_roi', v ?? '')"
+              />
+            </el-form-item>
+            <el-form-item label="最小位移" :label-width="90">
+              <el-input-number v-model="step.min_displacement" :min="0.01" :max="1" :step="0.01" style="width: 100%" />
+            </el-form-item>
+            <el-form-item label="稳定帧数" :label-width="90">
+              <el-input-number v-model="step.stable_frames" :min="1" :max="30" :step="1" style="width: 100%" />
+            </el-form-item>
+            <el-form-item v-if="step.action_type === 'pick'" label="遮挡取起" :label-width="90">
+              <el-checkbox v-model="step.allow_disappearance">
+                允许“源区有物→运动中连续消失”作为取起证据
+              </el-checkbox>
+            </el-form-item>
+          </template>
         </el-card>
 
         <el-button class="add-step-btn" type="primary" plain @click="addStep">添加步骤</el-button>

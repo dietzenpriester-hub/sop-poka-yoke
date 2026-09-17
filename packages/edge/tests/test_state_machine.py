@@ -64,6 +64,16 @@ def test_override(sop_machine):
     assert sop_machine.current_step_index == 1
 
 
+def test_override_requires_active_workorder(sample_sop_template):
+    machine = SOPStateMachine(sample_sop_template)
+
+    result = machine.override("BADGE_001", "误操作")
+
+    assert result["event"] == "error"
+    assert machine.status == SOPStatus.IDLE
+    assert machine.current_step_index == 0
+
+
 def test_timeout_is_advisory_by_default(sample_sop_template):
     """超时默认只预警、不停线：做得慢不是 SOP 违规。"""
     template = {
@@ -77,8 +87,10 @@ def test_timeout_is_advisory_by_default(sample_sop_template):
     t0 = 1_000_000.0
     with patch("src.engine.state_machine.time") as mock_time:
         mock_time.time.return_value = t0
+        mock_time.monotonic.return_value = t0
         machine.start("SN_TIMEOUT")
         mock_time.time.return_value = t0 + 100.0
+        mock_time.monotonic.return_value = t0 + 100.0
         out = machine.check_timeout()
         assert out is not None
         assert out["event"] == "timeout_warn"
@@ -100,8 +112,10 @@ def test_timeout_can_stop_line_when_enabled(sample_sop_template):
     t0 = 1_000_000.0
     with patch("src.engine.state_machine.time") as mock_time:
         mock_time.time.return_value = t0
+        mock_time.monotonic.return_value = t0
         machine.start("SN_TIMEOUT")
         mock_time.time.return_value = t0 + 100.0
+        mock_time.monotonic.return_value = t0 + 100.0
         out = machine.check_timeout()
         assert out is not None
         assert out["event"] == "timeout"
@@ -137,8 +151,10 @@ def test_reset_after_timeout(sample_sop_template):
     t0 = 500.0
     with patch("src.engine.state_machine.time") as mock_time:
         mock_time.time.return_value = t0
+        mock_time.monotonic.return_value = t0
         machine.start("SN_TO")
         mock_time.time.return_value = t0 + 10.0
+        mock_time.monotonic.return_value = t0 + 10.0
         machine.check_timeout()
     assert machine.status == SOPStatus.TIMEOUT
     machine.reset()
@@ -176,6 +192,22 @@ def test_consecutive_pass_requires_stable_matches(sample_sop_template):
         assert r["event"] == "matching"
     r3 = machine.process_action({"matches_expected": True, "confidence": 0.9})
     assert r3["event"] == "step_ok"
+
+
+def test_geometry_evidence_is_not_debounced_twice(sample_sop_template):
+    machine = SOPStateMachine(sample_sop_template, min_consecutive_pass=3)
+    machine.start("SN-GEOMETRY")
+
+    result = machine.process_action(
+        {
+            "matches_expected": True,
+            "confidence": 0.9,
+            "evidence_source": "geometry",
+        }
+    )
+
+    assert result["event"] == "step_ok"
+    assert machine.current_step_index == 1
 
 
 def test_idle_does_not_count_as_ng(sop_machine):
@@ -238,3 +270,202 @@ def test_start_sets_running(sample_sop_template):
     machine.start("SN_RUN")
     assert machine.status == SOPStatus.RUNNING
     assert machine.work_order_sn == "SN_RUN"
+
+
+def test_transition_guard_blocks_preexisting_pick_state():
+    template = {
+        "name": "取放测试",
+        "steps": [
+            {"name": "取起手机", "action_type": "pick"},
+            {"name": "放下手机", "action_type": "place"},
+        ],
+    }
+    machine = SOPStateMachine(template, min_consecutive_pass=2, transition_guard_enabled=True)
+    machine.start("SN-TRANSITION")
+
+    preexisting = machine.process_action(
+        {
+            "matches_expected": True,
+            "confidence": 0.99,
+            "object_state": {"visible": True, "held": True, "touching_surface": False, "at_target": False},
+        }
+    )
+    assert preexisting["event"] == "transition_pending"
+    assert machine.current_step_index == 0
+
+    machine.process_action(
+        {
+            "matches_expected": False,
+            "idle": True,
+            "confidence": 0.9,
+            "object_state": {"visible": True, "held": False, "touching_surface": True, "at_target": False},
+        }
+    )
+    for _ in range(2):
+        result = machine.process_action(
+            {
+                "matches_expected": True,
+                "confidence": 0.95,
+                "object_state": {"visible": True, "held": True, "touching_surface": False, "at_target": False},
+            }
+        )
+    assert result["event"] == "step_ok"
+    assert machine.current_step_index == 1
+
+    for _ in range(2):
+        result = machine.process_action(
+            {
+                "matches_expected": True,
+                "confidence": 0.95,
+                "object_state": {"visible": True, "held": False, "touching_surface": True, "at_target": True},
+            }
+        )
+    assert result["event"] == "complete"
+
+
+def test_transition_guard_rejects_late_repeated_action():
+    template = {
+        "name": "重复动作测试",
+        "steps": [{"name": "第一次取杯", "action_type": "pick"}],
+    }
+    machine = SOPStateMachine(
+        template,
+        min_consecutive_pass=1,
+        transition_guard_enabled=True,
+        transition_window_seconds=8.0,
+    )
+    machine.start("SN-LATE")
+    machine.process_action(
+        {
+            "matches_expected": False,
+            "confidence": 0.99,
+            "_step_elapsed_seconds": 1.0,
+            "object_state": {
+                "visible": True,
+                "held": False,
+                "touching_surface": True,
+                "at_target": False,
+            },
+        }
+    )
+
+    result = machine.process_action(
+        {
+            "matches_expected": True,
+            "confidence": 0.99,
+            "_step_elapsed_seconds": 10.5,
+            "object_state": {
+                "visible": True,
+                "held": True,
+                "touching_surface": False,
+                "at_target": False,
+            },
+        }
+    )
+
+    assert result["event"] == "transition_expired"
+    assert result["needs_human_review"] is True
+    assert machine.current_step_index == 0
+
+
+def test_transition_window_starts_when_precondition_is_seen():
+    template = {
+        "name": "慢节拍测试",
+        "steps": [{"name": "取杯", "action_type": "pick"}],
+    }
+    machine = SOPStateMachine(
+        template,
+        min_consecutive_pass=1,
+        transition_guard_enabled=True,
+        transition_window_seconds=8.0,
+    )
+    machine.start("SN-SLOW-START")
+    machine.process_action(
+        {
+            "matches_expected": False,
+            "confidence": 0.99,
+            "_step_elapsed_seconds": 20.0,
+            "object_state": {"visible": True, "held": False, "touching_surface": True},
+        }
+    )
+
+    result = machine.process_action(
+        {
+            "matches_expected": True,
+            "confidence": 0.99,
+            "_step_elapsed_seconds": 21.0,
+            "object_state": {"visible": True, "held": True, "touching_surface": False},
+        }
+    )
+
+    assert result["event"] == "complete"
+
+
+def test_ng_requires_confidence_and_consistent_violation_type(sample_sop_template):
+    machine = SOPStateMachine(sample_sop_template, ng_tolerance=3, ng_min_confidence=0.85)
+    machine.start("SN-NG-EVIDENCE")
+
+    for _ in range(4):
+        out = machine.process_action(
+            {
+                "matches_expected": False,
+                "ng_violation": True,
+                "violation_type": "wrong_object",
+                "confidence": 0.8,
+            }
+        )
+        assert out["event"] == "ng_review"
+    assert machine.status == SOPStatus.RUNNING
+
+    machine.process_action({"matches_expected": False, "idle": True, "confidence": 0.9})
+    types = ["wrong_object", "dropped", "wrong_object", "dropped"]
+    for violation_type in types:
+        out = machine.process_action(
+            {
+                "matches_expected": False,
+                "ng_violation": True,
+                "violation_type": violation_type,
+                "confidence": 0.95,
+            }
+        )
+        assert out["event"] == "ng_pending"
+    assert machine.status == SOPStatus.RUNNING
+
+    machine.process_action({"matches_expected": False, "idle": True, "confidence": 0.9})
+    for _ in range(3):
+        out = machine.process_action(
+            {
+                "matches_expected": False,
+                "ng_violation": True,
+                "violation_type": "dropped",
+                "confidence": 0.95,
+            }
+        )
+    assert out["event"] == "step_ng"
+    assert machine.status == SOPStatus.STEP_NG
+
+
+def test_reference_alignment_is_generic_transition_evidence():
+    template = {
+        "name": "无动作插件测试",
+        "steps": [{"name": "标准视频步骤", "action_type": "screw"}],
+    }
+    machine = SOPStateMachine(
+        template,
+        min_consecutive_pass=5,
+        transition_guard_enabled=True,
+        transition_window_seconds=1.0,
+    )
+    machine.start("SN-REFERENCE")
+
+    result = machine.process_action(
+        {
+            "matches_expected": True,
+            "confidence": 0.91,
+            "evidence_source": "reference_alignment",
+            "_step_elapsed_seconds": 12.0,
+        }
+    )
+
+    assert result["event"] == "complete"
+    assert machine.status == SOPStatus.COMPLETE
