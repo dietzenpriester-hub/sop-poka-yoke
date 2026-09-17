@@ -71,5 +71,14 @@ e2e/node_modules/
 *.sqlite3
 
 # 动作识别评测产物（标注 CSV 需入 Git，缩略图与结果不需要）
-eval/results/
+eval/results/*
 eval/annotations/*_contact_sheet.jpg
+# 结论 JSON 与复现脚本必须成对入库，否则报告无法被核验；
+# 体积大的指纹向量产物（*_steps.json）仍不入库。
+!eval/results/img_9821_e2e_summary.json
+!eval/results/img_9821_diagnosis.json
+!eval/results/img_9821_threshold_sweep.json
+!eval/results/img_9821_semantics.json
+
+# 回放帧缓存（评测脚本产物）
+.cache/

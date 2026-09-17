@@ -1,0 +1,231 @@
+{
+  "run_id": "img_9821_e2e",
+  "video": "/Users/lizheng/Downloads/IMG_9821.MOV",
+  "source_sha256": "31be0551d7a3a63c1795c199ded817b22b2abef7dd129fdcf720f2bf5cf7df06",
+  "replay_fps": 10.0,
+  "fingerprint": {
+    "version": "1.1",
+    "extractor": "opencv-roi-grid-hist-transition-v2"
+  },
+  "segmentation": {
+    "mode": "motion_adaptive",
+    "requires_manual_review": true,
+    "segment_count": 14,
+    "keyframe_count": 56,
+    "fps": 119.94,
+    "duration_sec": 114.66,
+    "elapsed_sec": 258.77,
+    "boundaries_sec": [
+      0.0,
+      10.08,
+      25.69,
+      28.94,
+      39.67,
+      43.57,
+      65.68,
+      70.88,
+      76.09,
+      80.96,
+      88.44,
+      92.67,
+      100.8,
+      105.02,
+      114.45
+    ]
+  },
+  "positive": {
+    "count": 7,
+    "total": 14,
+    "rate": 0.5,
+    "confirm_lag_sec": {
+      "mean": 5.003,
+      "p95": 7.403,
+      "max": 7.403
+    },
+    "details": [
+      {
+        "segment_id": 0,
+        "start_sec": 0.0,
+        "end_sec": 10.08,
+        "verified": true,
+        "verified_at_sec": 7.403416709081655,
+        "confirm_lag_sec": 7.403,
+        "final_status": "verified",
+        "final_reason": "reference_sequence_complete",
+        "confidence": 0.987
+      },
+      {
+        "segment_id": 1,
+        "start_sec": 10.08,
+        "end_sec": 25.69,
+        "verified": false,
+        "verified_at_sec": null,
+        "confirm_lag_sec": null,
+        "final_status": "candidate",
+        "final_reason": "waiting_transition_evidence",
+        "confidence": 0.9895
+      },
+      {
+        "segment_id": 2,
+        "start_sec": 25.69,
+        "end_sec": 28.94,
+        "verified": false,
+        "verified_at_sec": null,
+        "confirm_lag_sec": null,
+        "final_status": "candidate",
+        "final_reason": "waiting_transition_evidence",
+        "confidence": 0.9932
+      },
+      {
+        "segment_id": 3,
+        "start_sec": 28.94,
+        "end_sec": 39.67,
+        "verified": true,
+        "verified_at_sec": 30.814220897258778,
+        "confirm_lag_sec": 1.874,
+        "final_status": "verified",
+        "final_reason": "reference_sequence_complete",
+        "confidence": 0.9584
+      },
+      {
+        "segment_id": 4,
+        "start_sec": 39.67,
+        "end_sec": 43.57,
+        "verified": false,
+        "verified_at_sec": null,
+        "confirm_lag_sec": null,
+        "final_status": "candidate",
+        "final_reason": "waiting_transition_evidence",
+        "confidence": 0.9842
+      },
+      {
+        "segment_id": 5,
+        "start_sec": 43.57,
+        "end_sec": 65.68,
+        "verified": false,
+        "verified_at_sec": null,
+        "confirm_lag_sec": null,
+        "final_status": "candidate",
+        "final_reason": "waiting_transition_evidence",
+        "confidence": 0.9808
+      },
+      {
+        "segment_id": 6,
+        "start_sec": 65.68,
+        "end_sec": 70.88,
+        "verified": false,
+        "verified_at_sec": null,
+        "confirm_lag_sec": null,
+        "final_status": "candidate",
+        "final_reason": "waiting_transition_evidence",
+        "confidence": 0.9795
+      },
+      {
+        "segment_id": 7,
+        "start_sec": 70.88,
+        "end_sec": 76.09,
+        "verified": true,
+        "verified_at_sec": 74.63444412128263,
+        "confirm_lag_sec": 3.754,
+        "final_status": "verified",
+        "final_reason": "reference_sequence_complete",
+        "confidence": 0.9295
+      },
+      {
+        "segment_id": 8,
+        "start_sec": 76.09,
+        "end_sec": 80.96,
+        "verified": false,
+        "verified_at_sec": null,
+        "confirm_lag_sec": null,
+        "final_status": "candidate",
+        "final_reason": "waiting_transition_evidence",
+        "confidence": 0.9774
+      },
+      {
+        "segment_id": 9,
+        "start_sec": 80.96,
+        "end_sec": 88.44,
+        "verified": true,
+        "verified_at_sec": 86.23980004362684,
+        "confirm_lag_sec": 5.28,
+        "final_status": "verified",
+        "final_reason": "reference_sequence_complete",
+        "confidence": 0.9671
+      },
+      {
+        "segment_id": 10,
+        "start_sec": 88.44,
+        "end_sec": 92.67,
+        "verified": true,
+        "verified_at_sec": 91.44220097433288,
+        "confirm_lag_sec": 3.002,
+        "final_status": "verified",
+        "final_reason": "reference_sequence_complete",
+        "confidence": 0.9796
+      },
+      {
+        "segment_id": 11,
+        "start_sec": 92.67,
+        "end_sec": 100.8,
+        "verified": true,
+        "verified_at_sec": 99.34584854213625,
+        "confirm_lag_sec": 6.676,
+        "final_status": "verified",
+        "final_reason": "reference_sequence_complete",
+        "confidence": 0.9829
+      },
+      {
+        "segment_id": 12,
+        "start_sec": 100.8,
+        "end_sec": 105.02,
+        "verified": false,
+        "verified_at_sec": null,
+        "confirm_lag_sec": null,
+        "final_status": "candidate",
+        "final_reason": "sequence_progressing",
+        "confidence": 0.9794
+      },
+      {
+        "segment_id": 13,
+        "start_sec": 105.02,
+        "end_sec": 114.45,
+        "verified": true,
+        "verified_at_sec": 112.0517123536683,
+        "confirm_lag_sec": 7.032,
+        "final_status": "verified",
+        "final_reason": "reference_sequence_complete",
+        "confidence": 0.9098
+      }
+    ]
+  },
+  "negative": {
+    "skip_middle": {
+      "count": 0,
+      "total": 14,
+      "rate": 0.0
+    },
+    "reverse_order": {
+      "count": 2,
+      "total": 14,
+      "rate": 0.1429
+    },
+    "mirrored": {
+      "count": 0,
+      "total": 14,
+      "rate": 0.0
+    },
+    "cross_segment": {
+      "count": 14,
+      "total": 182,
+      "rate": 0.0769
+    }
+  },
+  "alignment_latency_ms": {
+    "samples": 17558,
+    "mean": 1.217,
+    "p95": 1.404,
+    "p99": 1.607,
+    "max": 15.369
+  }
+}

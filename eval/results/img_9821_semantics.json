@@ -1,0 +1,583 @@
+{
+  "video": "/Users/lizheng/Downloads/IMG_9821.MOV",
+  "process_name": "智能眼镜组装作业",
+  "model": "qwen3-vl:8b-instruct",
+  "total_elapsed_sec": 464.2,
+  "vlm": {
+    "call_count": 19,
+    "total_elapsed_sec": 207.1,
+    "share_of_total": 0.446,
+    "slowest_call_sec": 23.69,
+    "calls": [
+      {
+        "images": 5,
+        "prompt_chars": 201,
+        "elapsed_sec": 22.43
+      },
+      {
+        "images": 4,
+        "prompt_chars": 862,
+        "elapsed_sec": 7.74
+      },
+      {
+        "images": 4,
+        "prompt_chars": 851,
+        "elapsed_sec": 8.75
+      },
+      {
+        "images": 4,
+        "prompt_chars": 870,
+        "elapsed_sec": 8.59
+      },
+      {
+        "images": 4,
+        "prompt_chars": 871,
+        "elapsed_sec": 8.16
+      },
+      {
+        "images": 4,
+        "prompt_chars": 870,
+        "elapsed_sec": 8.65
+      },
+      {
+        "images": 4,
+        "prompt_chars": 877,
+        "elapsed_sec": 8.87
+      },
+      {
+        "images": 4,
+        "prompt_chars": 875,
+        "elapsed_sec": 9.51
+      },
+      {
+        "images": 4,
+        "prompt_chars": 875,
+        "elapsed_sec": 10.14
+      },
+      {
+        "images": 4,
+        "prompt_chars": 876,
+        "elapsed_sec": 8.58
+      },
+      {
+        "images": 4,
+        "prompt_chars": 877,
+        "elapsed_sec": 8.49
+      },
+      {
+        "images": 4,
+        "prompt_chars": 871,
+        "elapsed_sec": 8.29
+      },
+      {
+        "images": 4,
+        "prompt_chars": 872,
+        "elapsed_sec": 8.35
+      },
+      {
+        "images": 4,
+        "prompt_chars": 873,
+        "elapsed_sec": 9.05
+      },
+      {
+        "images": 4,
+        "prompt_chars": 885,
+        "elapsed_sec": 8.21
+      },
+      {
+        "images": 0,
+        "prompt_chars": 1355,
+        "elapsed_sec": 23.69
+      },
+      {
+        "images": 4,
+        "prompt_chars": 977,
+        "elapsed_sec": 12.27
+      },
+      {
+        "images": 6,
+        "prompt_chars": 1113,
+        "elapsed_sec": 14.73
+      },
+      {
+        "images": 4,
+        "prompt_chars": 990,
+        "elapsed_sec": 12.63
+      }
+    ]
+  },
+  "audit": {
+    "step_count": 3,
+    "unconfirmed_action": {
+      "count": 0,
+      "rate": 0.0
+    },
+    "empty_ok_criteria": {
+      "count": 0,
+      "rate": 0.0
+    },
+    "empty_ng_criteria": {
+      "count": 0,
+      "rate": 0.0
+    },
+    "grounding_unsupported": {
+      "count": 0,
+      "rate": 0.0
+    },
+    "grounding_low_confidence": {
+      "count": 0,
+      "rate": 0.0
+    },
+    "background_object_pollution": {
+      "count": 0,
+      "details": []
+    },
+    "with_visual_fingerprint": {
+      "count": 3,
+      "rate": 1.0
+    }
+  },
+  "phase_log": [
+    {
+      "percent": 0.02,
+      "phase": "视频下载中",
+      "elapsed_sec": 0.0,
+      "detail": {
+        "current_phase": 1,
+        "total_phases": 5
+      }
+    },
+    {
+      "percent": 0.05,
+      "phase": "时序分析与动作分割",
+      "elapsed_sec": 0.8,
+      "detail": {
+        "current_phase": 1,
+        "total_phases": 5
+      }
+    },
+    {
+      "percent": 0.15,
+      "phase": "动作分割完成",
+      "elapsed_sec": 236.4,
+      "detail": {
+        "current_phase": 1,
+        "total_phases": 5,
+        "phase": "动作分割完成",
+        "total_frames": 13753,
+        "fps": 119.9,
+        "duration_sec": 114.7,
+        "sampled_frames_count": 353,
+        "segments_count": 14,
+        "keyframes_count": 56,
+        "segmentation_mode": "motion_adaptive",
+        "requires_manual_review": true
+      }
+    },
+    {
+      "percent": 0.17,
+      "phase": "YOLO 目标检测",
+      "elapsed_sec": 236.4,
+      "detail": {
+        "current_phase": 2,
+        "total_phases": 5,
+        "phase": "YOLO 目标检测"
+      }
+    },
+    {
+      "percent": 0.3,
+      "phase": "YOLO 检测完成",
+      "elapsed_sec": 256.6,
+      "detail": {
+        "current_phase": 2,
+        "total_phases": 5,
+        "phase": "YOLO 检测完成",
+        "objects_detected": 200,
+        "unique_classes": [
+          "cell phone",
+          "bed",
+          "book",
+          "laptop",
+          "mouse",
+          "person",
+          "tv"
+        ]
+      }
+    },
+    {
+      "percent": 0.32,
+      "phase": "VLM 概览分析",
+      "elapsed_sec": 256.6,
+      "detail": {
+        "current_phase": 3,
+        "total_phases": 5,
+        "phase": "VLM 整体概览"
+      }
+    },
+    {
+      "percent": 0.38,
+      "phase": "VLM 逐段分析",
+      "elapsed_sec": 279.0,
+      "detail": {
+        "current_phase": 3,
+        "total_phases": 5,
+        "phase": "VLM 逐段动作识别"
+      }
+    },
+    {
+      "percent": 0.38,
+      "phase": "分析动作段 1/14",
+      "elapsed_sec": 279.0,
+      "detail": {
+        "current_phase": 3,
+        "total_phases": 5,
+        "phase": "分析段 1/14"
+      }
+    },
+    {
+      "percent": 0.406,
+      "phase": "分析动作段 2/14",
+      "elapsed_sec": 286.8,
+      "detail": {
+        "current_phase": 3,
+        "total_phases": 5,
+        "phase": "分析段 2/14"
+      }
+    },
+    {
+      "percent": 0.433,
+      "phase": "分析动作段 3/14",
+      "elapsed_sec": 295.6,
+      "detail": {
+        "current_phase": 3,
+        "total_phases": 5,
+        "phase": "分析段 3/14"
+      }
+    },
+    {
+      "percent": 0.459,
+      "phase": "分析动作段 4/14",
+      "elapsed_sec": 304.2,
+      "detail": {
+        "current_phase": 3,
+        "total_phases": 5,
+        "phase": "分析段 4/14"
+      }
+    },
+    {
+      "percent": 0.486,
+      "phase": "分析动作段 5/14",
+      "elapsed_sec": 312.3,
+      "detail": {
+        "current_phase": 3,
+        "total_phases": 5,
+        "phase": "分析段 5/14"
+      }
+    },
+    {
+      "percent": 0.512,
+      "phase": "分析动作段 6/14",
+      "elapsed_sec": 321.0,
+      "detail": {
+        "current_phase": 3,
+        "total_phases": 5,
+        "phase": "分析段 6/14"
+      }
+    },
+    {
+      "percent": 0.539,
+      "phase": "分析动作段 7/14",
+      "elapsed_sec": 329.9,
+      "detail": {
+        "current_phase": 3,
+        "total_phases": 5,
+        "phase": "分析段 7/14"
+      }
+    },
+    {
+      "percent": 0.565,
+      "phase": "分析动作段 8/14",
+      "elapsed_sec": 339.4,
+      "detail": {
+        "current_phase": 3,
+        "total_phases": 5,
+        "phase": "分析段 8/14"
+      }
+    },
+    {
+      "percent": 0.591,
+      "phase": "分析动作段 9/14",
+      "elapsed_sec": 349.6,
+      "detail": {
+        "current_phase": 3,
+        "total_phases": 5,
+        "phase": "分析段 9/14"
+      }
+    },
+    {
+      "percent": 0.618,
+      "phase": "分析动作段 10/14",
+      "elapsed_sec": 358.2,
+      "detail": {
+        "current_phase": 3,
+        "total_phases": 5,
+        "phase": "分析段 10/14"
+      }
+    },
+    {
+      "percent": 0.644,
+      "phase": "分析动作段 11/14",
+      "elapsed_sec": 366.7,
+      "detail": {
+        "current_phase": 3,
+        "total_phases": 5,
+        "phase": "分析段 11/14"
+      }
+    },
+    {
+      "percent": 0.671,
+      "phase": "分析动作段 12/14",
+      "elapsed_sec": 375.0,
+      "detail": {
+        "current_phase": 3,
+        "total_phases": 5,
+        "phase": "分析段 12/14"
+      }
+    },
+    {
+      "percent": 0.697,
+      "phase": "分析动作段 13/14",
+      "elapsed_sec": 383.4,
+      "detail": {
+        "current_phase": 3,
+        "total_phases": 5,
+        "phase": "分析段 13/14"
+      }
+    },
+    {
+      "percent": 0.724,
+      "phase": "分析动作段 14/14",
+      "elapsed_sec": 392.5,
+      "detail": {
+        "current_phase": 3,
+        "total_phases": 5,
+        "phase": "分析段 14/14"
+      }
+    },
+    {
+      "percent": 0.75,
+      "phase": "VLM 逐段分析完成",
+      "elapsed_sec": 400.7,
+      "detail": {
+        "current_phase": 3,
+        "total_phases": 5,
+        "phase": "VLM 逐段分析完成",
+        "segments_analyzed": 14,
+        "unique_actions": 3
+      }
+    },
+    {
+      "percent": 0.77,
+      "phase": "步骤组装与判定标准生成",
+      "elapsed_sec": 400.7,
+      "detail": {
+        "current_phase": 4,
+        "total_phases": 5,
+        "phase": "步骤组装与精炼"
+      }
+    },
+    {
+      "percent": 0.86,
+      "phase": "步骤视觉证据校验",
+      "elapsed_sec": 424.4,
+      "detail": {
+        "current_phase": 4,
+        "total_phases": 5,
+        "phase": "步骤视觉证据校验",
+        "step_count": 3
+      }
+    },
+    {
+      "percent": 0.9,
+      "phase": "步骤组装完成",
+      "elapsed_sec": 464.1,
+      "detail": {
+        "current_phase": 4,
+        "total_phases": 5,
+        "phase": "步骤组装完成",
+        "step_count": 3,
+        "grounding_issues_count": 0
+      }
+    },
+    {
+      "percent": 0.92,
+      "phase": "参考帧绑定",
+      "elapsed_sec": 464.1,
+      "detail": {
+        "current_phase": 5,
+        "total_phases": 5,
+        "phase": "参考帧与截图绑定"
+      }
+    },
+    {
+      "percent": 1.0,
+      "phase": "分析完成",
+      "elapsed_sec": 464.2,
+      "detail": {
+        "current_phase": 5,
+        "total_phases": 5,
+        "phase": "分析完成",
+        "step_count": 3,
+        "segments_count": 14,
+        "segmentation_mode": "motion_adaptive",
+        "requires_manual_review": true,
+        "confidence": 0.9,
+        "grounding_issues_count": 0
+      }
+    }
+  ],
+  "steps": [
+    {
+      "index": 0,
+      "name": "操作眼镜部件",
+      "description": "操作员在白色工作台上用双手操作智能眼镜的镜腿或镜框部件，进行精细调整。",
+      "action_type": "assemble",
+      "required_objects": [
+        "智能眼镜镜腿",
+        "智能眼镜镜框"
+      ],
+      "timeout_seconds": 0,
+      "is_optional": false,
+      "ok_criteria": "部件调整到位，无松动或错位",
+      "ng_criteria": "部件未正确组装或存在明显松动",
+      "start_sec": 0.0,
+      "end_sec": 10.1,
+      "reference_frame_url": "",
+      "segment_ids": [
+        0
+      ],
+      "source_confidence": 0.9,
+      "grounding_supported": true,
+      "grounding_confidence": 0.95,
+      "grounding_issue": "",
+      "reference_frame_timestamp": 6.8281512215516615,
+      "reference_clip": {
+        "video_path": "local/IMG_9821.MOV",
+        "start_sec": 0.0,
+        "end_sec": 10.1
+      },
+      "segmentation_review_required": true,
+      "segmentation_warning": "连续作业无明确停顿；当前按局部运动谷值生成候选片段，必须人工确认动作边界",
+      "visual_fingerprint_summary": {
+        "present": true,
+        "version": "1.1",
+        "sample_count": 4,
+        "roi": [
+          0.0625,
+          0.0,
+          0.8125,
+          0.625
+        ],
+        "duration_sec": 10.1
+      }
+    },
+    {
+      "index": 1,
+      "name": "调整镜腿位置",
+      "description": "操作员双手持续操作镜腿，镜腿姿态从略微倾斜调整为更贴近桌面。",
+      "action_type": "inspect",
+      "required_objects": [
+        "智能眼镜镜腿"
+      ],
+      "timeout_seconds": 0,
+      "is_optional": false,
+      "ok_criteria": "镜腿位置调整至设计标准，无明显偏差",
+      "ng_criteria": "镜腿位置未达标准或存在明显偏差",
+      "start_sec": 10.1,
+      "end_sec": 105.0,
+      "reference_frame_url": "",
+      "segment_ids": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "source_confidence": 0.9,
+      "grounding_supported": true,
+      "grounding_confidence": 0.95,
+      "grounding_issue": "",
+      "reference_frame_timestamp": 20.484453664654986,
+      "reference_clip": {
+        "video_path": "local/IMG_9821.MOV",
+        "start_sec": 10.1,
+        "end_sec": 105.0
+      },
+      "segmentation_review_required": true,
+      "segmentation_warning": "连续作业无明确停顿；当前按局部运动谷值生成候选片段，必须人工确认动作边界",
+      "visual_fingerprint_summary": {
+        "present": true,
+        "version": "1.1",
+        "sample_count": 8,
+        "roi": [
+          0.125,
+          0.0,
+          0.875,
+          0.625
+        ],
+        "duration_sec": 94.9
+      }
+    },
+    {
+      "index": 2,
+      "name": "将眼镜部件放回包装盒",
+      "description": "操作员手持智能眼镜部件，将其移至黑色包装盒上方，准备放入盒内。",
+      "action_type": "place",
+      "required_objects": [
+        "智能眼镜部件",
+        "黑色泡沫内衬包装盒"
+      ],
+      "timeout_seconds": 0,
+      "is_optional": false,
+      "ok_criteria": "部件平稳放置于包装盒内，无倾斜或掉落",
+      "ng_criteria": "部件未放入盒内或放置不稳导致可能掉落",
+      "start_sec": 105.0,
+      "end_sec": 114.5,
+      "reference_frame_url": "",
+      "segment_ids": [
+        13
+      ],
+      "source_confidence": 0.9,
+      "grounding_supported": true,
+      "grounding_confidence": 0.95,
+      "grounding_issue": "",
+      "reference_frame_timestamp": 111.20131989384134,
+      "reference_clip": {
+        "video_path": "local/IMG_9821.MOV",
+        "start_sec": 105.0,
+        "end_sec": 114.5
+      },
+      "segmentation_review_required": true,
+      "segmentation_warning": "连续作业无明确停顿；当前按局部运动谷值生成候选片段，必须人工确认动作边界",
+      "visual_fingerprint_summary": {
+        "present": true,
+        "version": "1.1",
+        "sample_count": 4,
+        "roi": [
+          0.25,
+          0.25,
+          1.0,
+          0.875
+        ],
+        "duration_sec": 9.5
+      }
+    }
+  ]
+}

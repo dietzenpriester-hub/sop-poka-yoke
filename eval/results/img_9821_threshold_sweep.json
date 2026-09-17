@@ -1,0 +1,133 @@
+{
+  "video": "/Users/lizheng/Downloads/IMG_9821.MOV",
+  "replay_fps": 10.0,
+  "current_default": 0.65,
+  "sweep": [
+    {
+      "direction_threshold": 0.3,
+      "positive_pass": {
+        "count": 14,
+        "total": 14,
+        "rate": 1.0
+      },
+      "cross_segment_false_pass": {
+        "count": 101,
+        "total": 182,
+        "rate": 0.5549
+      },
+      "reverse_false_pass": {
+        "count": 11,
+        "total": 14,
+        "rate": 0.7857
+      }
+    },
+    {
+      "direction_threshold": 0.4,
+      "positive_pass": {
+        "count": 13,
+        "total": 14,
+        "rate": 0.9286
+      },
+      "cross_segment_false_pass": {
+        "count": 95,
+        "total": 182,
+        "rate": 0.522
+      },
+      "reverse_false_pass": {
+        "count": 9,
+        "total": 14,
+        "rate": 0.6429
+      }
+    },
+    {
+      "direction_threshold": 0.45,
+      "positive_pass": {
+        "count": 12,
+        "total": 14,
+        "rate": 0.8571
+      },
+      "cross_segment_false_pass": {
+        "count": 87,
+        "total": 182,
+        "rate": 0.478
+      },
+      "reverse_false_pass": {
+        "count": 8,
+        "total": 14,
+        "rate": 0.5714
+      }
+    },
+    {
+      "direction_threshold": 0.5,
+      "positive_pass": {
+        "count": 11,
+        "total": 14,
+        "rate": 0.7857
+      },
+      "cross_segment_false_pass": {
+        "count": 65,
+        "total": 182,
+        "rate": 0.3571
+      },
+      "reverse_false_pass": {
+        "count": 6,
+        "total": 14,
+        "rate": 0.4286
+      }
+    },
+    {
+      "direction_threshold": 0.55,
+      "positive_pass": {
+        "count": 11,
+        "total": 14,
+        "rate": 0.7857
+      },
+      "cross_segment_false_pass": {
+        "count": 43,
+        "total": 182,
+        "rate": 0.2363
+      },
+      "reverse_false_pass": {
+        "count": 5,
+        "total": 14,
+        "rate": 0.3571
+      }
+    },
+    {
+      "direction_threshold": 0.6,
+      "positive_pass": {
+        "count": 8,
+        "total": 14,
+        "rate": 0.5714
+      },
+      "cross_segment_false_pass": {
+        "count": 23,
+        "total": 182,
+        "rate": 0.1264
+      },
+      "reverse_false_pass": {
+        "count": 4,
+        "total": 14,
+        "rate": 0.2857
+      }
+    },
+    {
+      "direction_threshold": 0.65,
+      "positive_pass": {
+        "count": 7,
+        "total": 14,
+        "rate": 0.5
+      },
+      "cross_segment_false_pass": {
+        "count": 14,
+        "total": 182,
+        "rate": 0.0769
+      },
+      "reverse_false_pass": {
+        "count": 2,
+        "total": 14,
+        "rate": 0.1429
+      }
+    }
+  ]
+}

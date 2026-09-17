@@ -1,0 +1,299 @@
+{
+  "keyframe_replay_pass": {
+    "count": 0,
+    "total": 14
+  },
+  "stream_replay_pass": {
+    "count": 7,
+    "total": 14
+  },
+  "segments": [
+    {
+      "segment_id": 0,
+      "start_sec": 0.0,
+      "end_sec": 10.08,
+      "keyframe_replay_verified": false,
+      "stream_replay_verified": true,
+      "stream_blocked_at": null,
+      "stream_blocked_checks": null,
+      "stream_frames": 101
+    },
+    {
+      "segment_id": 1,
+      "start_sec": 10.08,
+      "end_sec": 25.69,
+      "keyframe_replay_verified": false,
+      "stream_replay_verified": false,
+      "stream_blocked_at": 3,
+      "stream_blocked_checks": {
+        "similarity": {
+          "best": 1.0,
+          "need": 0.86,
+          "ok": true
+        },
+        "location": {
+          "best": 0.915,
+          "need": 0.35,
+          "ok": true
+        },
+        "direction": {
+          "best": 0.4419,
+          "need": 0.65,
+          "ok": false
+        },
+        "motion": {
+          "best": 0.534314,
+          "need": 0.001232,
+          "ok": true
+        }
+      },
+      "stream_frames": 156
+    },
+    {
+      "segment_id": 2,
+      "start_sec": 25.69,
+      "end_sec": 28.94,
+      "keyframe_replay_verified": false,
+      "stream_replay_verified": false,
+      "stream_blocked_at": 3,
+      "stream_blocked_checks": {
+        "similarity": {
+          "best": 1.0,
+          "need": 0.86,
+          "ok": true
+        },
+        "location": {
+          "best": 0.7975,
+          "need": 0.35,
+          "ok": true
+        },
+        "direction": {
+          "best": 0.6127,
+          "need": 0.65,
+          "ok": false
+        },
+        "motion": {
+          "best": 0.154841,
+          "need": 0.001109,
+          "ok": true
+        }
+      },
+      "stream_frames": 33
+    },
+    {
+      "segment_id": 3,
+      "start_sec": 28.94,
+      "end_sec": 39.67,
+      "keyframe_replay_verified": false,
+      "stream_replay_verified": true,
+      "stream_blocked_at": null,
+      "stream_blocked_checks": null,
+      "stream_frames": 107
+    },
+    {
+      "segment_id": 4,
+      "start_sec": 39.67,
+      "end_sec": 43.57,
+      "keyframe_replay_verified": false,
+      "stream_replay_verified": false,
+      "stream_blocked_at": 2,
+      "stream_blocked_checks": {
+        "similarity": {
+          "best": 0.9999,
+          "need": 0.86,
+          "ok": true
+        },
+        "location": {
+          "best": 0.9876,
+          "need": 0.35,
+          "ok": true
+        },
+        "direction": {
+          "best": 0.3756,
+          "need": 0.65,
+          "ok": false
+        },
+        "motion": {
+          "best": 0.180453,
+          "need": 0.002491,
+          "ok": true
+        }
+      },
+      "stream_frames": 39
+    },
+    {
+      "segment_id": 5,
+      "start_sec": 43.57,
+      "end_sec": 65.68,
+      "keyframe_replay_verified": false,
+      "stream_replay_verified": false,
+      "stream_blocked_at": 3,
+      "stream_blocked_checks": {
+        "similarity": {
+          "best": 0.9999,
+          "need": 0.86,
+          "ok": true
+        },
+        "location": {
+          "best": 0.8676,
+          "need": 0.35,
+          "ok": true
+        },
+        "direction": {
+          "best": 0.5932,
+          "need": 0.65,
+          "ok": false
+        },
+        "motion": {
+          "best": 2.15625,
+          "need": 0.00458,
+          "ok": true
+        }
+      },
+      "stream_frames": 221
+    },
+    {
+      "segment_id": 6,
+      "start_sec": 65.68,
+      "end_sec": 70.88,
+      "keyframe_replay_verified": false,
+      "stream_replay_verified": false,
+      "stream_blocked_at": 2,
+      "stream_blocked_checks": {
+        "similarity": {
+          "best": 1.0,
+          "need": 0.86,
+          "ok": true
+        },
+        "location": {
+          "best": 0.8593,
+          "need": 0.35,
+          "ok": true
+        },
+        "direction": {
+          "best": 0.453,
+          "need": 0.65,
+          "ok": false
+        },
+        "motion": {
+          "best": 0.308395,
+          "need": 0.001468,
+          "ok": true
+        }
+      },
+      "stream_frames": 52
+    },
+    {
+      "segment_id": 7,
+      "start_sec": 70.88,
+      "end_sec": 76.09,
+      "keyframe_replay_verified": false,
+      "stream_replay_verified": true,
+      "stream_blocked_at": null,
+      "stream_blocked_checks": null,
+      "stream_frames": 52
+    },
+    {
+      "segment_id": 8,
+      "start_sec": 76.09,
+      "end_sec": 80.96,
+      "keyframe_replay_verified": false,
+      "stream_replay_verified": false,
+      "stream_blocked_at": 2,
+      "stream_blocked_checks": {
+        "similarity": {
+          "best": 1.0,
+          "need": 0.86,
+          "ok": true
+        },
+        "location": {
+          "best": 0.9101,
+          "need": 0.35,
+          "ok": true
+        },
+        "direction": {
+          "best": 0.5806,
+          "need": 0.65,
+          "ok": false
+        },
+        "motion": {
+          "best": 0.267708,
+          "need": 0.001673,
+          "ok": true
+        }
+      },
+      "stream_frames": 49
+    },
+    {
+      "segment_id": 9,
+      "start_sec": 80.96,
+      "end_sec": 88.44,
+      "keyframe_replay_verified": false,
+      "stream_replay_verified": true,
+      "stream_blocked_at": null,
+      "stream_blocked_checks": null,
+      "stream_frames": 74
+    },
+    {
+      "segment_id": 10,
+      "start_sec": 88.44,
+      "end_sec": 92.67,
+      "keyframe_replay_verified": false,
+      "stream_replay_verified": true,
+      "stream_blocked_at": null,
+      "stream_blocked_checks": null,
+      "stream_frames": 43
+    },
+    {
+      "segment_id": 11,
+      "start_sec": 92.67,
+      "end_sec": 100.8,
+      "keyframe_replay_verified": false,
+      "stream_replay_verified": true,
+      "stream_blocked_at": null,
+      "stream_blocked_checks": null,
+      "stream_frames": 81
+    },
+    {
+      "segment_id": 12,
+      "start_sec": 100.8,
+      "end_sec": 105.02,
+      "keyframe_replay_verified": false,
+      "stream_replay_verified": false,
+      "stream_blocked_at": 4,
+      "stream_blocked_checks": {
+        "similarity": {
+          "best": 0.0,
+          "need": 0.86,
+          "ok": false
+        },
+        "location": {
+          "best": 0.0,
+          "need": 0.35,
+          "ok": false
+        },
+        "direction": {
+          "best": 0.0,
+          "need": 0.65,
+          "ok": false
+        },
+        "motion": {
+          "best": 0.0,
+          "need": 0.0005,
+          "ok": false
+        }
+      },
+      "stream_frames": 42
+    },
+    {
+      "segment_id": 13,
+      "start_sec": 105.02,
+      "end_sec": 114.45,
+      "keyframe_replay_verified": false,
+      "stream_replay_verified": true,
+      "stream_blocked_at": null,
+      "stream_blocked_checks": null,
+      "stream_frames": 94
+    }
+  ]
+}
