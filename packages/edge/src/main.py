@@ -34,7 +34,13 @@ from src.engine.state_machine import SOPStateMachine, SOPStatus
 from src.engine.vlm_gate import VLMTriggerGate
 from src.inference.frame_policy import select_frames_for_step
 from src.inference.yolo_detector import create_detector
-from src.protocol import AlertCode, CommandAuthError, ReplayGuard, verify_command
+from src.protocol import (
+    AlertCode,
+    CommandAuthError,
+    ReplayGuard,
+    redact_url_credentials,
+    verify_command,
+)
 from src.storage.sqlite_store import SQLiteStore
 from src.tracking.byte_tracker import ByteTrackLite
 
@@ -330,7 +336,8 @@ def main() -> None:
     mqtt_prefix = os.environ.get("SOP_MQTT_TOPIC_PREFIX", os.environ.get("SOP_MQTT_PREFIX", "sop"))
 
     logger.info("═══ SOP 边缘计算启动 ═══")
-    logger.info("  摄像头: {}", camera_url)
+    # 日志保留 30 天且会被备份，RTSP userinfo 不能原样落盘。
+    logger.info("  摄像头: {}", redact_url_credentials(camera_url))
     logger.info("  工位: {}", station_id)
     logger.info("  MQTT: {}:{}", mqtt_broker, mqtt_port)
 

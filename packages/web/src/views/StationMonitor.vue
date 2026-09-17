@@ -54,7 +54,8 @@ function openEdit(station: StationItem) {
     name: station.name,
     line_id: station.line_id,
     edge_device_id: station.edge_device_id,
-    rtsp_url: station.rtsp_url,
+    // 接口返回的是脱敏地址，留空表示不修改；填写则整体覆盖。
+    rtsp_url: "",
     description: station.description,
   };
   showEditDialog.value = true;
@@ -154,7 +155,9 @@ onMounted(() => loadStations());
         <el-form-item label="工位名称"><el-input v-model="editForm.name" /></el-form-item>
         <el-form-item label="所属产线"><el-input v-model="editForm.line_id" /></el-form-item>
         <el-form-item label="边缘设备 ID"><el-input v-model="editForm.edge_device_id" /></el-form-item>
-        <el-form-item label="摄像头 URL"><el-input v-model="editForm.rtsp_url" /></el-form-item>
+        <el-form-item label="摄像头 URL">
+          <el-input v-model="editForm.rtsp_url" placeholder="留空表示不修改，填写则整体覆盖" />
+        </el-form-item>
         <el-form-item label="描述"><el-input v-model="editForm.description" type="textarea" :rows="2" /></el-form-item>
       </el-form>
       <template #footer>

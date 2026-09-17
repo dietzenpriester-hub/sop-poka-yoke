@@ -43,6 +43,38 @@ def test_foreign_bucket_is_not_resolved():
     )
 
 
+def test_station_response_masks_rtsp_credentials():
+    """工位列表对所有登录用户开放，RTSP userinfo 不能出现在响应里。"""
+    from datetime import datetime
+
+    from src.schemas.station import StationResponse
+
+    now = datetime(2026, 9, 17, 12, 0, 0)
+    payload = StationResponse(
+        id=1,
+        name="ST-01",
+        line_id="L1",
+        edge_device_id="edge-01",
+        rtsp_url="rtsp://admin:Passw0rd@192.168.1.20:554/stream1",
+        description="",
+        created_at=now,
+        updated_at=now,
+    ).model_dump()
+
+    assert payload["rtsp_url"] == "rtsp://***@192.168.1.20:554/stream1"
+    assert "Passw0rd" not in str(payload)
+
+
+def test_station_update_ignores_redacted_and_blank_rtsp():
+    """脱敏值或空值回传时必须跳过，否则会把 *** 写回数据库弄丢真实凭据。"""
+    import inspect
+
+    from src.api import station
+
+    source = inspect.getsource(station.update_station)
+    assert "is_redacted" in source
+
+
 def test_learning_template_is_created_inactive():
     """学习产物必须由管理员显式激活，不能直接成为生产判定依据。"""
     import inspect

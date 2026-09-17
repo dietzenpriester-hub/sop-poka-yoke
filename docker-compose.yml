@@ -73,6 +73,9 @@ services:
       SOP_JWT_SECRET: ${SOP_JWT_SECRET:?请在 .env 中设置 SOP_JWT_SECRET}
       SOP_EDGE_SECRET: ${SOP_EDGE_SECRET:?请在 .env 中设置 SOP_EDGE_SECRET}
       SOP_CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:5173","http://127.0.0.1:5173"]}
+      # web 容器（反代）的地址；用于还原真实客户端 IP 与 X-Forwarded-Proto。
+      # 默认放行 Compose 默认网段，生产建议收窄为 web 容器的具体地址。
+      SOP_FORWARDED_ALLOW_IPS: ${SOP_FORWARDED_ALLOW_IPS:-172.16.0.0/12}
     depends_on:
       postgres:
         condition: service_healthy

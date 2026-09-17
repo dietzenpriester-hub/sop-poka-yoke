@@ -1,6 +1,8 @@
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_serializer
+
+from src.core.protocol import redact_url_credentials
 
 
 class StationCreate(BaseModel):
@@ -30,3 +32,12 @@ class StationResponse(BaseModel):
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+    @field_serializer("rtsp_url")
+    def _mask_rtsp_credentials(self, value: str) -> str:
+        """响应中一律去掉 RTSP userinfo。
+
+        工位列表与详情对所有登录用户开放，而 RTSP URL 常带摄像头账号密码。
+        管理员改地址时直接填新值即可，无需先看到旧凭据。
+        """
+        return redact_url_credentials(value)

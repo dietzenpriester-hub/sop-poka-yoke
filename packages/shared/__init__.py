@@ -12,6 +12,7 @@ from .constants import (
 )
 from .event_types import EdgeEventType, SyncPriority
 from .mqtt_topics import MQTTTopics
+from .redact import is_redacted, redact_url_credentials
 
 __all__ = [
     "AlertCode", "ALERT_DESCRIPTIONS",
@@ -21,5 +22,6 @@ __all__ = [
     "DEFAULT_STEP_TIMEOUT_SECONDS", "DEFAULT_DEBOUNCE_SECONDS",
     "EdgeEventType", "SyncPriority",
     "MQTTTopics",
-    "issue_ticket", "sign_command", "verify_command", "verify_ticket",
+    "is_redacted", "issue_ticket", "redact_url_credentials",
+    "sign_command", "verify_command", "verify_ticket",
 ]

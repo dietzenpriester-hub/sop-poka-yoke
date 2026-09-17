@@ -34,12 +34,14 @@ from shared.command_auth import (  # noqa: E402
     verify_command,
     verify_ticket,
 )
+from shared.redact import redact_url_credentials  # noqa: E402
 
 __all__ = [
     "AlertCode",
     "CommandAuthError",
     "ReplayGuard",
     "normalize_alert_code",
+    "redact_url_credentials",
     "verify_command",
     "verify_ticket",
 ]

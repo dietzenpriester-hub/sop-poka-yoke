@@ -5,6 +5,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_db
+from src.core.protocol import is_redacted
 from src.core.security import get_current_user, require_admin
 from src.models.station import Station
 from src.schemas.station import StationCreate, StationResponse, StationUpdate
@@ -95,6 +96,10 @@ async def update_station(
     if not station:
         raise HTTPException(status_code=404, detail="工位不存在")
     for field, value in data.model_dump(exclude_unset=True).items():
+        # 接口只返回脱敏地址，编辑表单因此无法回填原值：留空或提交 *** 都表示「不修改凭据」。
+        # 否则会把 *** 或空串写回数据库，弄丢真实摄像头地址。
+        if field == "rtsp_url" and (not str(value or "").strip() or is_redacted(str(value))):
+            continue
         setattr(station, field, value)
     await db.commit()
     await db.refresh(station)

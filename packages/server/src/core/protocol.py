@@ -39,6 +39,7 @@ from shared.command_auth import (  # noqa: E402
     issue_ticket,
     sign_command,
 )
+from shared.redact import is_redacted, redact_url_credentials  # noqa: E402
 
 __all__ = [
     "UNKNOWN_ALERT_CODE",
@@ -46,7 +47,9 @@ __all__ = [
     "CommandAuthError",
     "alert_code_catalog",
     "describe_alert_code",
+    "is_redacted",
     "issue_ticket",
     "normalize_alert_code",
+    "redact_url_credentials",
     "sign_command",
 ]
