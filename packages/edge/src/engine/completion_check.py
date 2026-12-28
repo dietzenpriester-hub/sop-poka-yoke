@@ -51,12 +51,16 @@ class VisualInspector:
     def inspect(
         self,
         frame: np.ndarray,
-        reference_image_path: str | Sequence[str],
+        reference_image_path: str | Sequence[str] | np.ndarray,
         check_items: list[str],
         *,
         roi: Roi | None = None,
     ) -> dict:
-        references = self._load_references(reference_image_path)
+        references = (
+            [(Path("frozen-product"), reference_image_path)]
+            if isinstance(reference_image_path, np.ndarray)
+            else self._load_references(reference_image_path)
+        )
         if isinstance(references, dict):
             return references
         if frame is None or not getattr(frame, "size", 0):
@@ -103,9 +107,21 @@ class VisualInspector:
                 message="对齐后的产品区域与所有标准参考差异明显",
             )
 
-        vlm_result = self._vlm_compare(best["current"], best["reference"], check_items)
-        vlm_ok = bool(vlm_result.get("matches_expected", False))
-        vlm_error = bool(vlm_result.get("error"))
+        # 逐项独立询问。整体相似或其中一项通过均不能为其它检查项生成通过记录。
+        if not check_items or any(not isinstance(name, str) or not name.strip() for name in check_items):
+            return {"result": "REVIEW", "message": "缺少有效完工检查项", "check_items": []}
+        checks = []
+        vlm_error = False
+        for name in check_items:
+            answer = self._vlm_compare(best["current"], best["reference"], [name])
+            vlm_error |= bool(answer.get("error"))
+            passed = (
+                answer.get("matches_expected") is True
+                and not answer.get("error") and not answer.get("ng_violation")
+                and not answer.get("needs_human_review") and not answer.get("idle")
+            )
+            checks.append({"name": name, "passed": passed, "confidence": answer.get("confidence")})
+        vlm_ok = all(item["passed"] for item in checks)
         if score >= self.pass_threshold and vlm_ok and not vlm_error:
             result = "PASS"
             message = "视觉相似度与语义复核均通过"
@@ -120,15 +136,28 @@ class VisualInspector:
             message = "视觉相似度处于灰区，需人工确认"
 
         detections = self.detector.detect(frame) if self.detector is not None else []
-        return self._result(
+        report = self._result(
             result,
             score,
             check_items,
             public_scores,
             message=message,
-            vlm_analysis=vlm_result,
+            vlm_analysis={"matches_expected": vlm_ok, "items": checks},
             detected_features=[getattr(d, "class_name", "") for d in detections],
         )
+        report["check_items"] = checks
+        return report
+
+    def inspect_pilot(self, frame: np.ndarray, snapshot: dict) -> dict:
+        """只使用冻结的成品图片，不回退到动作关键帧或本地路径。"""
+        from shared.fixture_pilot import decode_reference
+
+        pilot = snapshot["release_policy"]["pilot"]
+        try:
+            reference = decode_reference(pilot.get("reference_b64"))
+            return self.inspect(frame, reference, pilot["items"])
+        except (ValueError, KeyError, cv2.error) as exc:
+            return {"result": "REVIEW", "check_items": [], "message": str(exc)}
 
     def _load_references(self, raw_paths: str | Sequence[str]) -> list[tuple[Path, np.ndarray]] | dict:
         paths = [raw_paths] if isinstance(raw_paths, str) else list(raw_paths)

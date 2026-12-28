@@ -1,0 +1,136 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sop-poka-yoke.local/schemas/workflow.v1.schema.json",
+  "title": "WorkflowConfigV1",
+  "type": "object",
+  "required": ["schema_version", "mode", "process", "station_profiles"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": "workflow.v1" },
+    "mode": { "const": "offline_shadow" },
+    "rule_version": { "type": "string", "minLength": 1 },
+    "process": { "$ref": "#/$defs/Process" },
+    "station_profiles": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/StationProfile" }
+    }
+  },
+  "$defs": {
+    "Roi": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": { "type": "number", "minimum": 0, "maximum": 1 }
+    },
+    "Process": {
+      "type": "object",
+      "required": ["id", "revision", "steps"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "revision": { "type": "string", "minLength": 1 },
+        "product_model": { "type": "string" },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/Step" }
+        },
+        "materials": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Material" }
+        },
+        "controlled_slots": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "forbid_extra_parts": { "type": "boolean" },
+        "invalidate_dependents_on_removal": { "type": "boolean" },
+        "branches": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Branch" }
+        }
+      }
+    },
+    "Step": {
+      "type": "object",
+      "required": ["step_id", "capability", "version"],
+      "additionalProperties": false,
+      "properties": {
+        "step_id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string" },
+        "capability": { "type": "string", "minLength": 1 },
+        "version": { "type": "integer", "minimum": 1 },
+        "part_no": { "type": "string" },
+        "slot_id": { "type": "string" },
+        "source_slot": { "type": "string" },
+        "required_qty": { "type": "integer", "minimum": 1 },
+        "depends_on": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "require_current_slots": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "stable_frames": { "type": "integer", "minimum": 1 },
+        "optional": { "type": "boolean" },
+        "branch_when": { "type": "object" }
+      }
+    },
+    "Material": {
+      "type": "object",
+      "required": ["part_no", "allowed_slots"],
+      "additionalProperties": false,
+      "properties": {
+        "part_no": { "type": "string", "minLength": 1 },
+        "allowed_slots": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "allowed_lots": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "substitutes": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "Branch": {
+      "type": "object",
+      "required": ["attribute", "equals", "enable_steps"],
+      "additionalProperties": false,
+      "properties": {
+        "attribute": { "type": "string", "minLength": 1 },
+        "equals": {},
+        "enable_steps": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "StationProfile": {
+      "type": "object",
+      "required": ["station_code", "source", "slots"],
+      "additionalProperties": false,
+      "properties": {
+        "station_code": { "type": "string", "minLength": 1 },
+        "source": { "type": "string", "minLength": 1 },
+        "slots": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/Roi" }
+        },
+        "devices": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "model_ref": { "type": "string" },
+        "calibration_revision": { "type": "string" },
+        "camera_id": { "type": "string" }
+      }
+    }
+  }
+}

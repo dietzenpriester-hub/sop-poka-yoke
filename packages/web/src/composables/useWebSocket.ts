@@ -100,3 +100,48 @@ export function useStationWebSocket(
 
   return { send, ready };
 }
+
+export function useFleetWebSocket(onMessage: (stationId: string, data: unknown) => void) {
+  const sockets = new Map<string, WebSocket>();
+  let stopped = false;
+
+  const connectOne = (stationId: string) => {
+    const token = sessionStorage.getItem(STORAGE_TOKEN_KEY);
+    if (!token || stopped || sockets.has(stationId)) return;
+    const base = import.meta.env.VITE_WS_BASE || `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}`;
+    const ws = new WebSocket(`${base}/api/ws/live/${encodeURIComponent(stationId)}`);
+    sockets.set(stationId, ws);
+    ws.onopen = () => {
+      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ token }));
+    };
+    ws.onmessage = (event) => {
+      try {
+        onMessage(stationId, JSON.parse(event.data as string));
+      } catch {
+        onMessage(stationId, { type: "raw" });
+      }
+    };
+    ws.onclose = () => {
+      if (sockets.get(stationId) === ws) sockets.delete(stationId);
+    };
+  };
+
+  const sync = (stationIds: string[]) => {
+    const wanted = new Set(stationIds.filter(Boolean).slice(0, 8));
+    for (const [id, ws] of sockets) {
+      if (!wanted.has(id)) {
+        ws.close();
+        sockets.delete(id);
+      }
+    }
+    for (const id of wanted) connectOne(id);
+  };
+
+  onUnmounted(() => {
+    stopped = true;
+    for (const ws of sockets.values()) ws.close();
+    sockets.clear();
+  });
+
+  return { sync };
+}

@@ -5,7 +5,8 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_db
-from src.core.security import get_current_user
+from src.core.security import get_current_user, require_admin
+from src.services.release_gate import bound_items, completion_matches
 from src.models.completion_check import CompletionCheck
 from src.models.workorder import WorkOrder
 from src.schemas.completion_check import (
@@ -51,12 +52,20 @@ async def list_completion_checks(
 async def create_completion_check(
     data: CompletionCheckCreate,
     db: AsyncSession = Depends(get_db),
-    _: dict = Depends(get_current_user),
+    _: dict = Depends(require_admin),
 ):
-    wo = await db.execute(select(WorkOrder.id).where(WorkOrder.id == data.workorder_id))
-    if not wo.scalar_one_or_none():
+    wo = (await db.execute(select(WorkOrder).where(WorkOrder.id == data.workorder_id).with_for_update().execution_options(populate_existing=True))).scalar_one_or_none()
+    if wo is None:
         raise HTTPException(status_code=404, detail="工单不存在")
-    row = CompletionCheck(**data.model_dump())
+    if wo.status not in {"running", "awaiting_review"} or not wo.run_id:
+        raise HTTPException(status_code=409, detail="只能为未结束且有运行身份的工单写入完工检验")
+    try:
+        items = bound_items(wo, data.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if data.result == "PASS" and (not completion_matches(wo, items) or data.defects.strip()):
+        raise HTTPException(status_code=422, detail="完工证据不匹配或未逐项通过")
+    row = CompletionCheck(**data.model_dump(exclude={"run_id", "template_revision", "check_items"}), check_items=items)
     db.add(row)
     await db.commit()
     await db.refresh(row)

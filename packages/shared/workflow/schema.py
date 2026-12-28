@@ -1,0 +1,332 @@
+"""workflow.v1 配置校验与不可变工位快照编译。"""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from typing import Any
+
+from shared.run_identity import template_revision
+from shared.workflow.capabilities import capability_spec
+from shared.workflow.compat import WORKFLOW_SCHEMA
+from shared.workflow.errors import WorkflowValidationError
+
+RULE_VERSION = "workflow.v1"
+FORBIDDEN_KEYS = frozenset({
+    "script", "eval", "exec", "import", "expr", "expression", "python", "code", "__import__",
+})
+PROCESS_KEYS = frozenset({
+    "id", "revision", "product_model", "steps", "materials", "controlled_slots",
+    "forbid_extra_parts", "invalidate_dependents_on_removal", "branches",
+})
+STEP_KEYS = frozenset({
+    "step_id", "name", "capability", "version", "part_no", "slot_id", "source_slot",
+    "required_qty", "depends_on", "require_current_slots", "stable_frames", "optional",
+    "branch_when",
+})
+STATION_KEYS = frozenset({
+    "station_code", "source", "slots", "devices", "model_ref", "calibration_revision", "camera_id",
+})
+MATERIAL_KEYS = frozenset({"part_no", "allowed_slots", "allowed_lots", "substitutes"})
+DOC_KEYS = frozenset({"schema_version", "mode", "rule_version", "process", "station_profiles"})
+BRANCH_KEYS = frozenset({"attribute", "equals", "enable_steps"})
+
+
+def _issue(path: str, reason: str) -> dict[str, str]:
+    return {"path": path, "reason": reason}
+
+
+def _walk_forbidden(node: Any, path: str, issues: list[dict[str, str]]) -> None:
+    if isinstance(node, dict):
+        for key, value in node.items():
+            child = f"{path}.{key}" if path else str(key)
+            if str(key) in FORBIDDEN_KEYS:
+                issues.append(_issue(child, "禁止配置脚本、动态导入或表达式执行"))
+            _walk_forbidden(value, child, issues)
+    elif isinstance(node, list):
+        for index, value in enumerate(node):
+            _walk_forbidden(value, f"{path}[{index}]", issues)
+
+
+def _unknown_keys(payload: dict, allowed: frozenset[str], path: str, issues: list[dict[str, str]]) -> None:
+    for key in payload:
+        if key not in allowed:
+            issues.append(_issue(f"{path}.{key}" if path else key, "未知关键字段，拒绝运行"))
+
+
+def _roi_ok(value: object) -> bool:
+    if not isinstance(value, list) or len(value) != 4:
+        return False
+    try:
+        x1, y1, x2, y2 = (float(item) for item in value)
+    except (TypeError, ValueError):
+        return False
+    return 0 <= x1 < x2 <= 1 and 0 <= y1 < y2 <= 1
+
+
+def _positive_int(value: object) -> bool:
+    return type(value) is int and value >= 1
+
+
+def _cycle(steps: dict[str, dict]) -> list[str] | None:
+    visiting: set[str] = set()
+    visited: set[str] = set()
+    stack: list[str] = []
+
+    def dfs(step_id: str) -> list[str] | None:
+        visiting.add(step_id)
+        stack.append(step_id)
+        for dep in steps[step_id].get("depends_on") or []:
+            if dep not in steps:
+                continue
+            if dep in visiting:
+                return stack[stack.index(dep):] + [dep]
+            if dep not in visited:
+                found = dfs(dep)
+                if found:
+                    return found
+        visiting.remove(step_id)
+        stack.pop()
+        visited.add(step_id)
+        return None
+
+    for step_id in steps:
+        if step_id not in visited:
+            found = dfs(step_id)
+            if found:
+                return found
+    return None
+
+
+def _reachable(steps: dict[str, dict]) -> set[str]:
+    ready = {step_id for step_id, step in steps.items() if not (step.get("depends_on") or [])}
+    changed = True
+    while changed:
+        changed = False
+        for step_id, step in steps.items():
+            if step_id in ready:
+                continue
+            deps = step.get("depends_on") or []
+            if deps and all(dep in ready for dep in deps):
+                ready.add(step_id)
+                changed = True
+    return ready
+
+
+def validate_workflow(document: object, *, draft: bool = False) -> dict[str, Any]:
+    """校验通用配置。draft=True 时允许保存未就绪草稿并返回缺口。"""
+    issues: list[dict[str, str]] = []
+    gaps: list[dict[str, str]] = []
+    if not isinstance(document, dict):
+        raise WorkflowValidationError([_issue("$", "配置必须是对象")])
+    _walk_forbidden(document, "", issues)
+    _unknown_keys(document, DOC_KEYS, "", issues)
+    if document.get("schema_version") != WORKFLOW_SCHEMA:
+        issues.append(_issue("schema_version", "仅支持 workflow.v1，且不得与旧 SOP 版本号混用"))
+    if document.get("mode") != "offline_shadow":
+        issues.append(_issue("mode", "首批只允许 offline_shadow 旁路模式"))
+    process = document.get("process")
+    stations = document.get("station_profiles")
+    if not isinstance(process, dict):
+        issues.append(_issue("process", "缺少工艺模板"))
+        process = {}
+    else:
+        _unknown_keys(process, PROCESS_KEYS, "process", issues)
+    if not isinstance(stations, list) or not stations:
+        target = gaps if draft else issues
+        target.append(_issue("station_profiles", "至少需要一个工位配置"))
+        stations = []
+
+    steps_raw = process.get("steps") if isinstance(process, dict) else None
+    steps: dict[str, dict] = {}
+    if not isinstance(steps_raw, list) or not steps_raw:
+        issues.append(_issue("process.steps", "工艺至少包含一个步骤"))
+        steps_raw = []
+    for index, raw in enumerate(steps_raw):
+        path = f"process.steps[{index}]"
+        if not isinstance(raw, dict):
+            issues.append(_issue(path, "步骤必须是对象"))
+            continue
+        _unknown_keys(raw, STEP_KEYS, path, issues)
+        step_id = raw.get("step_id")
+        if not isinstance(step_id, str) or not step_id.strip():
+            issues.append(_issue(f"{path}.step_id", "步骤 ID 不能为空"))
+            continue
+        if step_id in steps:
+            issues.append(_issue(f"{path}.step_id", f"步骤 ID 重复: {step_id}"))
+            continue
+        capability = raw.get("capability")
+        version = raw.get("version")
+        if not isinstance(capability, str) or capability_spec(capability, version if type(version) is int else -1) is None:
+            issues.append(_issue(f"{path}.capability", "能力缺失或版本不兼容"))
+        qty = raw.get("required_qty", 1)
+        if "required_qty" in raw and not _positive_int(qty):
+            issues.append(_issue(f"{path}.required_qty", "数量必须为正整数"))
+        depends = raw.get("depends_on", [])
+        if depends is None:
+            depends = []
+        if not isinstance(depends, list) or any(not isinstance(item, str) or not item for item in depends):
+            issues.append(_issue(f"{path}.depends_on", "依赖必须是步骤 ID 列表"))
+            depends = []
+        steps[step_id] = {**raw, "depends_on": list(depends), "required_qty": qty if _positive_int(qty) else 1}
+
+    for step_id, step in steps.items():
+        for dep in step.get("depends_on") or []:
+            if dep not in steps:
+                issues.append(_issue(f"process.steps.{step_id}.depends_on", f"依赖不存在: {dep}"))
+            if dep == step_id:
+                issues.append(_issue(f"process.steps.{step_id}.depends_on", "步骤不能依赖自身"))
+    cycle = _cycle(steps) if steps else None
+    if cycle:
+        issues.append(_issue("process.steps", "依赖成环: " + " -> ".join(cycle)))
+    reachable = _reachable(steps) if steps and not cycle else set()
+    for step_id, step in steps.items():
+        if step.get("optional") is True:
+            continue
+        if steps and not cycle and step_id not in reachable:
+            issues.append(_issue(f"process.steps.{step_id}", "必做项不可达"))
+
+    materials = process.get("materials") if isinstance(process, dict) else None
+    material_map: dict[str, dict] = {}
+    if materials is None:
+        materials = []
+    if not isinstance(materials, list):
+        issues.append(_issue("process.materials", "物料清单必须是数组"))
+        materials = []
+    for index, raw in enumerate(materials):
+        path = f"process.materials[{index}]"
+        if not isinstance(raw, dict):
+            issues.append(_issue(path, "物料必须是对象"))
+            continue
+        _unknown_keys(raw, MATERIAL_KEYS, path, issues)
+        part_no = raw.get("part_no")
+        allowed = raw.get("allowed_slots")
+        if not isinstance(part_no, str) or not part_no.strip():
+            issues.append(_issue(f"{path}.part_no", "物料号不能为空"))
+            continue
+        if not isinstance(allowed, list) or not allowed or any(not isinstance(item, str) for item in allowed):
+            issues.append(_issue(f"{path}.allowed_slots", "必须声明允许槽位"))
+            continue
+        material_map[part_no] = raw
+
+    controlled = process.get("controlled_slots") if isinstance(process, dict) else None
+    if controlled is None:
+        controlled = []
+    if not isinstance(controlled, list) or any(not isinstance(item, str) or not item for item in controlled):
+        issues.append(_issue("process.controlled_slots", "受控槽位必须是字符串列表"))
+        controlled = []
+
+    branches = process.get("branches") if isinstance(process, dict) else None
+    if branches is None:
+        branches = []
+    if not isinstance(branches, list):
+        issues.append(_issue("process.branches", "换型分支必须是数组"))
+        branches = []
+    for index, raw in enumerate(branches):
+        path = f"process.branches[{index}]"
+        if not isinstance(raw, dict):
+            issues.append(_issue(path, "分支必须是对象"))
+            continue
+        _unknown_keys(raw, BRANCH_KEYS, path, issues)
+        enable = raw.get("enable_steps")
+        if not isinstance(raw.get("attribute"), str) or not raw.get("attribute"):
+            issues.append(_issue(f"{path}.attribute", "分支只能读取已冻结产品属性"))
+        if not isinstance(enable, list) or any(item not in steps for item in enable):
+            issues.append(_issue(f"{path}.enable_steps", "分支引用了未知步骤"))
+
+    station_codes: set[str] = set()
+    for index, raw in enumerate(stations):
+        path = f"station_profiles[{index}]"
+        if not isinstance(raw, dict):
+            issues.append(_issue(path, "工位配置必须是对象"))
+            continue
+        _unknown_keys(raw, STATION_KEYS, path, issues)
+        code = raw.get("station_code")
+        if not isinstance(code, str) or not code.strip():
+            issues.append(_issue(f"{path}.station_code", "工位编码不能为空"))
+            continue
+        if code in station_codes:
+            issues.append(_issue(f"{path}.station_code", f"工位编码重复: {code}"))
+        station_codes.add(code)
+        slots = raw.get("slots")
+        if not isinstance(slots, dict) or not slots:
+            target = gaps if draft else issues
+            target.append(_issue(f"{path}.slots", "工位必须绑定逻辑槽位到区域"))
+            slots = {}
+        for slot_id, roi in slots.items():
+            if not _roi_ok(roi):
+                issues.append(_issue(f"{path}.slots.{slot_id}", "区域必须是 0~1 归一化且 x2/y2 大于 x1/y1"))
+        for slot_id in controlled:
+            if slot_id not in slots:
+                target = gaps if draft else issues
+                target.append(_issue(f"{path}.slots.{slot_id}", "受控槽位未绑定本站区域"))
+        devices = raw.get("devices") if isinstance(raw.get("devices"), dict) else {}
+        for step_id, step in steps.items():
+            spec = capability_spec(str(step.get("capability") or ""), int(step.get("version") or 0) or 0)
+            slot_id = step.get("slot_id")
+            source_slot = step.get("source_slot")
+            if slot_id and slot_id not in slots:
+                target = gaps if draft else issues
+                target.append(_issue(f"process.steps.{step_id}.slot_id", f"工位 {code} 未绑定槽位 {slot_id}"))
+            if source_slot and source_slot not in slots:
+                target = gaps if draft else issues
+                target.append(_issue(f"process.steps.{step_id}.source_slot", f"工位 {code} 未绑定来源槽位 {source_slot}"))
+            part_no = step.get("part_no")
+            if part_no and material_map:
+                allowed = material_map.get(str(part_no), {}).get("allowed_slots") or []
+                if slot_id and allowed and slot_id not in allowed:
+                    issues.append(_issue(
+                        f"process.steps.{step_id}.slot_id",
+                        f"物料 {part_no} 与槽位 {slot_id} 不匹配",
+                    ))
+            for needed in (spec or {}).get("devices") or []:
+                if needed not in devices:
+                    target = gaps if draft else issues
+                    target.append(_issue(f"{path}.devices.{needed}", f"步骤 {step_id} 需要设备 {needed}"))
+            for required_slot in step.get("require_current_slots") or []:
+                if required_slot not in slots:
+                    target = gaps if draft else issues
+                    target.append(_issue(
+                        f"process.steps.{step_id}.require_current_slots",
+                        f"检查点引用未知槽位 {required_slot}",
+                    ))
+
+    if issues:
+        raise WorkflowValidationError(issues)
+    ready = not gaps
+    if not draft and not ready:
+        raise WorkflowValidationError(gaps)
+    return {
+        "ready": ready,
+        "gaps": gaps,
+        "document": deepcopy(document),
+        "rule_version": str(document.get("rule_version") or RULE_VERSION),
+    }
+
+
+def compile_station(document: dict, station_code: str, *, draft: bool = False) -> dict[str, Any]:
+    """把工艺逻辑位置编译到指定工位的不可变运行快照。"""
+    checked = validate_workflow(document, draft=draft)
+    if not checked["ready"] and not draft:
+        raise WorkflowValidationError(checked["gaps"])
+    stations = {
+        item["station_code"]: item
+        for item in document.get("station_profiles") or []
+        if isinstance(item, dict) and item.get("station_code")
+    }
+    if station_code not in stations:
+        raise WorkflowValidationError([_issue("station_code", f"未找到工位配置: {station_code}")])
+    station = deepcopy(stations[station_code])
+    snapshot = {
+        "schema_version": WORKFLOW_SCHEMA,
+        "mode": "offline_shadow",
+        "rule_version": checked["rule_version"],
+        "process": deepcopy(document["process"]),
+        "station": station,
+        "release_allowed": False,
+        "ready": checked["ready"],
+        "gaps": list(checked["gaps"]),
+    }
+    snapshot["config_revision"] = template_revision(
+        {key: value for key, value in snapshot.items() if key != "config_revision"}
+    )
+    return snapshot

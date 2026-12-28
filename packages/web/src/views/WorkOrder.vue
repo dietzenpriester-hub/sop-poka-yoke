@@ -7,6 +7,14 @@ import { sopApi, type SOPTemplate } from "@/api/sop";
 import { parseErrorMsg } from "@/utils/httpError";
 import { formatDateTime } from "@/utils/date";
 import { downloadExcel } from "@/utils/export";
+import { useAuthStore } from "@/stores/auth";
+import { getJwtRole } from "@/utils/jwt";
+
+const auth = useAuthStore();
+const isAdmin = computed(() => auth.token ? getJwtRole(auth.token) === "admin" : false);
+const statusLabels: Record<string, string> = {
+  running: "进行中", awaiting_review: "待检验/复核", done: "检验合格", aborted: "已异常终止",
+};
 
 const workorders = ref<WorkOrderItem[]>([]);
 const totalWorkorders = ref(0);
@@ -49,6 +57,8 @@ function statusTagType(
       return "primary";
     case "done":
       return "success";
+    case "awaiting_review":
+      return "warning";
     case "aborted":
       return "danger";
     default:
@@ -178,14 +188,33 @@ async function openDetail(row: WorkOrderItem) {
 
 async function handleComplete(row: WorkOrderItem) {
   try {
-    await ElMessageBox.confirm(`确定将工单 #${row.id}（${row.sn}）标记为已完成？`, "完成工单", {
+    const { data } = await workorderApi.releaseCheck(row.id);
+    if (!data.eligible) {
+      await ElMessageBox.alert(data.reasons.join("；"), "尚未满足合格条件", { type: "warning" });
+      return;
+    }
+    await ElMessageBox.confirm(`工单 #${row.id}（${row.sn}）检查条件已通过，确认申请检验合格？`, "检验合格", {
       type: "warning",
     });
     await workorderApi.complete(row.id);
-    ElMessage.success("工单已完成");
+    ElMessage.success("工单检验合格");
     loadWorkorders();
   } catch (e: unknown) {
     if (e !== "cancel") ElMessage.error(parseErrorMsg(e, "操作失败"));
+  }
+}
+
+async function handleAbort(row: WorkOrderItem) {
+  try {
+    const { value } = await ElMessageBox.prompt(
+      `异常终止工单 #${row.id}（${row.sn}）并保留检测记录。重测将使用新的运行编号。`,
+      "异常终止", { inputPlaceholder: "填写异常终止原因", inputValidator: (v) => Boolean(v?.trim().length >= 2) || "至少填写两个字" },
+    );
+    await workorderApi.abort(row.id, value.trim());
+    ElMessage.success("已异常终止，请确认工位停止后再开始重测");
+    await loadWorkorders();
+  } catch (e: unknown) {
+    if (e !== "cancel" && e !== "close") ElMessage.error(parseErrorMsg(e, "异常终止失败"));
   }
 }
 
@@ -226,7 +255,8 @@ onMounted(() => {
         <el-form-item label="状态">
           <el-select v-model="filters.status" clearable placeholder="全部" style="width: 120px">
             <el-option label="进行中" value="running" />
-            <el-option label="已完成" value="done" />
+            <el-option label="待检验/复核" value="awaiting_review" />
+            <el-option label="检验合格" value="done" />
             <el-option label="已中止" value="aborted" />
           </el-select>
         </el-form-item>
@@ -253,9 +283,9 @@ onMounted(() => {
         <el-table-column prop="id" label="ID" width="70" />
         <el-table-column prop="sn" label="SN" min-width="120" show-overflow-tooltip />
         <el-table-column prop="station_id" label="工位 ID" width="90" />
-        <el-table-column prop="status" label="状态" width="100">
+        <el-table-column prop="status" label="状态" width="130">
           <template #default="{ row }">
-            <el-tag :type="statusTagType(row.status)" size="small">{{ row.status }}</el-tag>
+            <el-tag :type="statusTagType(row.status)" size="small">{{ statusLabels[row.status] || row.status }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column prop="start_time" label="开始时间" width="170">
@@ -264,12 +294,13 @@ onMounted(() => {
         <el-table-column prop="end_time" label="结束时间" width="170">
           <template #default="{ row }">{{ formatDateTime(row.end_time) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="220" fixed="right">
+        <el-table-column label="操作" width="320" fixed="right">
           <template #default="{ row }">
             <el-button size="small" @click="openDetail(row)">详情</el-button>
-            <el-button v-if="row.status === 'running'" size="small" type="success" @click="handleComplete(row)">
-              完成
+            <el-button v-if="['running', 'awaiting_review'].includes(row.status)" size="small" type="success" @click="handleComplete(row)">
+              检验合格
             </el-button>
+            <el-button v-if="isAdmin && ['running', 'awaiting_review'].includes(row.status)" size="small" type="warning" @click="handleAbort(row)">异常终止</el-button>
             <el-button size="small" type="danger" @click="handleDelete(row)">删除</el-button>
           </template>
         </el-table-column>
@@ -339,7 +370,7 @@ onMounted(() => {
             <el-descriptions-item label="SN">{{ detailWorkorder.sn }}</el-descriptions-item>
             <el-descriptions-item label="状态">
               <el-tag :type="statusTagType(detailWorkorder.status)" size="small">
-                {{ detailWorkorder.status }}
+                {{ statusLabels[detailWorkorder.status] || detailWorkorder.status }}
               </el-tag>
             </el-descriptions-item>
             <el-descriptions-item label="工位">
@@ -352,6 +383,7 @@ onMounted(() => {
             <el-descriptions-item label="SOP 模板 ID">
               {{ detailWorkorder.sop_template_id ?? "—" }}
             </el-descriptions-item>
+            <el-descriptions-item label="运行编号">{{ detailWorkorder.run_id || "历史记录：未绑定" }}</el-descriptions-item>
             <el-descriptions-item label="开始时间">
               {{ formatDateTime(detailWorkorder.start_time) }}
             </el-descriptions-item>

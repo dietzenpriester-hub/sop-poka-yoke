@@ -96,3 +96,46 @@ def test_reference_must_stay_in_allowed_root(tmp_path):
     result = inspector.inspect(_sample_image(), str(tmp_path / "outside.jpg"), [])
 
     assert result["result"] == "ERROR"
+
+
+def test_visual_pass_needs_separate_semantic_evidence_per_item(tmp_path):
+    from src.engine.station_evidence import completion_payload
+
+    ref = _sample_image()
+    path = _write(tmp_path / "product.jpg", ref)
+    calls = []
+
+    class PerItem:
+        def classify_action(self, frames, context):
+            calls.append(context["steps"][0]["description"])
+            return {"matches_expected": True, "needs_human_review": len(calls) == 2, "confidence": 0.97}
+
+    inspector = VisualInspector(PerItem(), MockDetector(), allowed_root=tmp_path)
+    report = inspector.inspect(ref, path, ["外壳", "螺丝"])
+    assert len(calls) == 2 and "外壳" in calls[0] and "螺丝" not in calls[0] and "螺丝" in calls[1]
+    assert report["result"] == "REVIEW"
+    assert [item["passed"] for item in report["check_items"]] == [True, False]
+    good = inspector.inspect(ref, path, ["外壳", "螺丝"])
+    payload = completion_payload({"completion_check_required": True}, good)
+    assert payload["result"] == "PASS" and payload["defects"] == ""
+    assert len(payload["check_items"]) == 2
+    bad = completion_payload({"completion_check_required": True}, {**good, "defects": "有变形"})
+    assert bad["result"] == "REVIEW"
+
+
+def test_material_window_does_not_decide_from_a_single_frame():
+    from src.engine.station_evidence import MaterialWindow
+
+    window = MaterialWindow()
+    policy = {"material_check_required": True, "required_bom_items": ["A"]}
+    for early, last, expected in [([], ["A"], "REVIEW"), (["A"], [], "REVIEW"), ([], [], "REVIEW"),
+                                  (["A"], ["A"], "OK"), (["B"], ["B"], "NG")]:
+        for _ in range(14):
+            assert window.observe(policy, early) is None
+        result = window.observe(policy, last)
+        assert result["result"] == result["items"][0]["result"] == expected
+        assert result["sample_count"] == 15
+    for _ in range(14):
+        window.observe(policy, ["A"])
+    window.reset()
+    assert window.observe(policy, ["A"]) is None

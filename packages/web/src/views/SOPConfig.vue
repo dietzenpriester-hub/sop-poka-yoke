@@ -1,32 +1,16 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from "vue";
+import { ref, computed, onMounted, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { ArrowDown, ArrowUp } from "@element-plus/icons-vue";
 import { sopApi, type SOPTemplate } from "@/api/sop";
+import { useAuthStore } from "@/stores/auth";
+import { getJwtRole } from "@/utils/jwt";
 import { parseErrorMsg } from "@/utils/httpError";
 import { formatDateTime } from "@/utils/date";
-
-interface SOPStep {
-  /** 仅用于列表渲染，不提交到 API */
-  clientKey: string;
-  name: string;
-  description: string;
-  required_objects: string[];
-  action_type: string;
-  timeout_seconds: number;
-  is_optional: boolean;
-  evidence_mode: "vlm" | "hybrid" | "geometry";
-  object_class: string;
-  detection_classes: string[];
-  source_roi: number[];
-  target_roi: number[];
-  /** 保留用户尚未输入完整的 ROI 文本，不提交到 API */
-  source_roi_text: string;
-  target_roi_text: string;
-  min_displacement: number;
-  stable_frames: number;
-  allow_disappearance: boolean;
-}
+import {
+  emptyStep, normalizeStep, serializeStep, normalizeReleasePolicy,
+  isUnpublishedDraft, collectPublishBlockers, type SOPStep,
+} from "@/utils/sopTemplate";
 
 const ACTION_TYPE_OPTIONS = [
   { label: "取起", value: "pick" },
@@ -38,87 +22,21 @@ const ACTION_TYPE_OPTIONS = [
   { label: "其他", value: "other" },
 ] as const;
 
-function normalizeRoi(value: unknown): number[] {
-  if (!Array.isArray(value) || value.length !== 4) return [];
-  const values = value.map(Number);
-  return values.every(Number.isFinite) ? values : [];
-}
-
-function normalizeStep(raw: Record<string, unknown>): SOPStep {
-  const name = typeof raw.name === "string" ? raw.name : "";
-  const description = typeof raw.description === "string" ? raw.description : "";
-  const action_type = typeof raw.action_type === "string" ? raw.action_type : "";
-  const timeout_seconds =
-    typeof raw.timeout_seconds === "number" && !Number.isNaN(raw.timeout_seconds)
-      ? raw.timeout_seconds
-      : 60;
-  const is_optional = typeof raw.is_optional === "boolean" ? raw.is_optional : false;
-  const evidence_mode = ["vlm", "hybrid", "geometry"].includes(String(raw.evidence_mode))
-    ? (raw.evidence_mode as SOPStep["evidence_mode"])
-    : "vlm";
-  const object_class = typeof raw.object_class === "string" ? raw.object_class : "";
-  const dc = raw.detection_classes;
-  const detection_classes = Array.isArray(dc)
-    ? dc.filter((x): x is string => typeof x === "string")
-    : [];
-  const min_displacement = typeof raw.min_displacement === "number" ? raw.min_displacement : 0.06;
-  const stable_frames = typeof raw.stable_frames === "number" ? raw.stable_frames : 3;
-  const allow_disappearance = raw.allow_disappearance === true;
-  const ro = raw.required_objects;
-  const required_objects = Array.isArray(ro)
-    ? ro.filter((x): x is string => typeof x === "string")
-    : [];
-  const source_roi = normalizeRoi(raw.source_roi);
-  const target_roi = normalizeRoi(raw.target_roi);
-  return {
-    clientKey: crypto.randomUUID(),
-    name,
-    description,
-    required_objects,
-    action_type,
-    timeout_seconds,
-    is_optional,
-    evidence_mode,
-    object_class,
-    detection_classes,
-    source_roi,
-    target_roi,
-    source_roi_text: source_roi.join(", "),
-    target_roi_text: target_roi.join(", "),
-    min_displacement,
-    stable_frames,
-    allow_disappearance,
-  };
-}
-
-function emptyStep(): SOPStep {
-  return {
-    clientKey: crypto.randomUUID(),
-    name: "",
-    description: "",
-    required_objects: [],
-    action_type: "",
-    timeout_seconds: 60,
-    is_optional: false,
-    evidence_mode: "vlm",
-    object_class: "",
-    detection_classes: [],
-    source_roi: [],
-    target_roi: [],
-    source_roi_text: "",
-    target_roi_text: "",
-    min_displacement: 0.06,
-    stable_frames: 3,
-    allow_disappearance: false,
-  };
-}
+const auth = useAuthStore();
+const isAdmin = computed(() => auth.token ? getJwtRole(auth.token) === "admin" : false);
 
 const templates = ref<SOPTemplate[]>([]);
+const drafts = ref<SOPTemplate[]>([]);
 const loading = ref(false);
+const draftsLoading = ref(false);
+const saving = ref(false);
+const publishing = ref(false);
+const editingLoading = ref(false);
 
 const dialogVisible = ref(false);
 const previewVisible = ref(false);
 const editingId = ref<number | null>(null);
+const editingDraft = ref(false);
 const previewTemplate = ref<SOPTemplate | null>(null);
 
 const form = ref({
@@ -127,6 +45,7 @@ const form = ref({
   product_model: "",
   description: "",
   steps: [] as SOPStep[],
+  release_policy: normalizeReleasePolicy(),
 });
 
 const previewSteps = computed(() => {
@@ -165,21 +84,46 @@ async function loadTemplates() {
   }
 }
 
+async function loadDrafts() {
+  if (!isAdmin.value) {
+    drafts.value = [];
+    return;
+  }
+  draftsLoading.value = true;
+  try {
+    const { data } = await sopApi.listDrafts();
+    drafts.value = data.filter((item) => isUnpublishedDraft(item));
+  } catch (e) {
+    ElMessage.error(parseErrorMsg(e, "加载草稿失败"));
+  } finally {
+    draftsLoading.value = false;
+  }
+}
+
+async function reloadAll() {
+  await loadTemplates();
+  await loadDrafts();
+}
+
 function openCreateDialog(): void {
   editingId.value = null;
+  editingDraft.value = false;
   form.value = {
     name: "",
     version: "1.0",
     product_model: "",
     description: "",
     steps: [],
+    release_policy: normalizeReleasePolicy(),
   };
   dialogVisible.value = true;
 }
 
 async function openEditDialog(template: SOPTemplate): Promise<void> {
   editingId.value = template.id;
+  editingDraft.value = isUnpublishedDraft(template);
   dialogVisible.value = true;
+  editingLoading.value = true;
   try {
     const { data } = await sopApi.get(template.id);
     form.value = {
@@ -188,11 +132,15 @@ async function openEditDialog(template: SOPTemplate): Promise<void> {
       product_model: data.product_model ?? "",
       description: data.description,
       steps: data.steps.map((s) => normalizeStep(s as Record<string, unknown>)),
+      release_policy: normalizeReleasePolicy(data.release_policy),
     };
   } catch (e) {
     ElMessage.error(parseErrorMsg(e, "加载模板失败"));
     dialogVisible.value = false;
     editingId.value = null;
+    editingDraft.value = false;
+  } finally {
+    editingLoading.value = false;
   }
 }
 
@@ -235,36 +183,22 @@ function buildSavePayload() {
     version: form.value.version,
     description: form.value.description,
     product_model: form.value.product_model.trim() || null,
-    steps: form.value.steps.map((s) => ({
-      name: s.name,
-      description: s.description,
-      required_objects: s.required_objects,
-      action_type: s.action_type,
-      timeout_seconds: s.timeout_seconds,
-      is_optional: s.is_optional,
-      evidence_mode: s.evidence_mode,
-      object_class: s.object_class.trim(),
-      detection_classes: s.detection_classes,
-      source_roi: s.source_roi,
-      target_roi: s.target_roi,
-      min_displacement: s.min_displacement,
-      stable_frames: s.stable_frames,
-      allow_disappearance: s.allow_disappearance,
-    })),
+    steps: form.value.steps.map(serializeStep),
+    release_policy: normalizeReleasePolicy(form.value.release_policy),
   };
 }
 
-async function handleSave(): Promise<void> {
+function validateEditorForm(): boolean {
   const nameTrim = form.value.name.trim();
   if (!nameTrim) {
     ElMessage.warning("请填写模板名称");
-    return;
+    return false;
   }
   form.value.name = nameTrim;
 
   if (form.value.steps.length === 0) {
     ElMessage.warning("请至少添加一个步骤");
-    return;
+    return false;
   }
 
   for (let i = 0; i < form.value.steps.length; i++) {
@@ -272,42 +206,108 @@ async function handleSave(): Promise<void> {
     if (!s) continue;
     if (!s.name.trim()) {
       ElMessage.warning(`请填写步骤 ${i + 1} 的名称`);
-      return;
+      return false;
     }
     s.name = s.name.trim();
     if (s.evidence_mode !== "vlm") {
       if (!s.object_class.trim()) {
         ElMessage.warning(`步骤 ${i + 1} 使用轨迹判定时必须配置目标类别`);
-        return;
+        return false;
       }
       if (s.action_type === "pick" && s.source_roi.length !== 4) {
         ElMessage.warning(`步骤 ${i + 1} 的取起动作必须配置有效源 ROI`);
-        return;
+        return false;
       }
       if (s.action_type === "place" && s.target_roi.length !== 4) {
         ElMessage.warning(`步骤 ${i + 1} 的放置动作必须配置有效目标 ROI`);
-        return;
+        return false;
       }
       if (!["pick", "place"].includes(s.action_type)) {
         ElMessage.warning(`步骤 ${i + 1} 当前只有取起和放置支持轨迹判定`);
-        return;
+        return false;
       }
     }
   }
+  return true;
+}
 
+async function handleSave(): Promise<void> {
+  if (saving.value || editingLoading.value) return;
+  if (!validateEditorForm()) return;
+
+  saving.value = true;
   try {
     if (editingId.value === null) {
       await sopApi.create(buildSavePayload());
       ElMessage.success("创建成功");
     } else {
-      await sopApi.update(editingId.value, buildSavePayload());
-      ElMessage.success("保存成功");
+      const { data } = await sopApi.update(editingId.value, buildSavePayload());
+      if (editingDraft.value) {
+        ElMessage.success(`已保存草稿修订 ${data.version}（ID: ${data.id}），确认启用前仍不可用于开测`);
+      } else {
+        ElMessage.success(`已生成新修订 ${data.version}（ID: ${data.id}），原版本保留供追溯`);
+      }
     }
     dialogVisible.value = false;
     editingId.value = null;
-    await loadTemplates();
+    editingDraft.value = false;
+    await reloadAll();
   } catch (e) {
     ElMessage.error(parseErrorMsg(e, editingId.value === null ? "创建失败" : "保存失败"));
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function handlePublish(template: SOPTemplate): Promise<void> {
+  if (!isAdmin.value || publishing.value) return;
+  const source = template;
+  const blockers = collectPublishBlockers({
+    steps: source.steps as Record<string, unknown>[],
+    release_policy: source.release_policy,
+  });
+  if (blockers.length > 0) {
+    ElMessage.warning(blockers[0]);
+    return;
+  }
+  if (!source.release_policy
+    || typeof source.release_policy.material_check_required !== "boolean"
+    || typeof source.release_policy.completion_check_required !== "boolean") {
+    ElMessage.warning("启用前必须明确物料核对与完工检查是否适用");
+    return;
+  }
+  try {
+    await ElMessageBox.confirm(
+      "确认后将生成新的启用版本供开测使用。原草稿保留供追溯。",
+      `确认启用「${template.name}」草稿 #${template.id}`,
+      { type: "warning", confirmButtonText: "确认启用", cancelButtonText: "取消" },
+    );
+  } catch (e) {
+    if (e !== "cancel") ElMessage.error(parseErrorMsg(e, "已取消启用"));
+    return;
+  }
+
+  publishing.value = true;
+  try {
+    const { data } = await sopApi.publish(template.id, {
+      confirm: true,
+      version: "1.0",
+      release_policy: {
+        material_check_required: source.release_policy.material_check_required,
+        required_bom_items: source.release_policy.required_bom_items ?? [],
+        completion_check_required: source.release_policy.completion_check_required,
+        ...(source.release_policy.pilot ? { pilot: source.release_policy.pilot } : {}),
+      },
+    });
+    ElMessage.success(`已启用新版本 ${data.version}（ID: ${data.id}），原草稿不可重复发布`);
+    dialogVisible.value = false;
+    editingId.value = null;
+    editingDraft.value = false;
+    await reloadAll();
+  } catch (e) {
+    ElMessage.error(parseErrorMsg(e, "启用失败"));
+  } finally {
+    publishing.value = false;
   }
 }
 
@@ -316,7 +316,7 @@ async function handleDelete(id: number): Promise<void> {
     await ElMessageBox.confirm("确定要删除此模板吗？", "确认删除", { type: "warning" });
     await sopApi.delete(id);
     ElMessage.success("已删除");
-    await loadTemplates();
+    await reloadAll();
   } catch (e) {
     if (e !== "cancel") ElMessage.error(parseErrorMsg(e, "删除失败"));
   }
@@ -324,9 +324,14 @@ async function handleDelete(id: number): Promise<void> {
 
 function onEditDialogClosed(): void {
   editingId.value = null;
+  editingDraft.value = false;
 }
 
-onMounted(loadTemplates);
+watch(isAdmin, () => {
+  void loadDrafts();
+});
+
+onMounted(reloadAll);
 </script>
 
 <template>
@@ -334,6 +339,7 @@ onMounted(loadTemplates);
     <div class="page-header">
       <h2>SOP 模板管理</h2>
       <div class="page-header-actions">
+        <el-button @click="$router.push('/workflow')">通用工艺工作台</el-button>
         <el-button type="primary" @click="openCreateDialog">新建模板</el-button>
       </div>
     </div>
@@ -360,26 +366,110 @@ onMounted(loadTemplates);
       </el-table>
     </div>
 
+    <div v-if="isAdmin" class="draft-section">
+      <div class="page-header">
+        <h2>学习草稿</h2>
+      </div>
+      <el-alert
+        title="学习产物须人工复核后才会生成草稿。草稿默认未启用，需管理员明确检查策略、必检物料和必做步骤并确认后，才会生成新的启用版本。"
+        type="info"
+        :closable="false"
+        show-icon
+        class="draft-alert"
+      />
+      <div class="data-table">
+        <el-table :data="drafts" v-loading="draftsLoading">
+          <el-table-column prop="id" label="ID" width="80" />
+          <el-table-column prop="name" label="名称" min-width="120" />
+          <el-table-column prop="version" label="版本" width="110" />
+          <el-table-column label="状态" width="110">
+            <template #default>未启用草稿</template>
+          </el-table-column>
+          <el-table-column prop="product_model" label="产品型号" min-width="120" />
+          <el-table-column prop="steps" label="步骤数" width="100">
+            <template #default="{ row }">{{ row.steps?.length || 0 }}</template>
+          </el-table-column>
+          <el-table-column label="更新时间" width="180">
+            <template #default="{ row }">{{ formatDateTime(row.updated_at) }}</template>
+          </el-table-column>
+          <el-table-column label="操作" width="320" fixed="right">
+            <template #default="{ row }">
+              <el-button size="small" @click="openPreviewDialog(row)">预览</el-button>
+              <el-button size="small" type="primary" @click="openEditDialog(row)">修订草稿</el-button>
+              <el-button size="small" type="success" :loading="publishing" @click="handlePublish(row)">确认启用</el-button>
+              <el-button size="small" type="danger" @click="handleDelete(row.id)">删除</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
+    </div>
+
     <el-dialog
       v-model="dialogVisible"
-      :title="editingId === null ? '新建 SOP 模板' : '编辑 SOP 模板'"
+      :title="editingId === null ? '新建 SOP 模板' : (editingDraft ? '修订学习草稿' : '修订 SOP 模板')"
       width="700px"
       destroy-on-close
       @closed="onEditDialogClosed"
     >
-      <el-form :model="form" label-width="100px">
+      <el-form v-loading="editingLoading" :model="form" label-width="100px">
+        <el-alert
+          v-if="editingId !== null && !editingDraft"
+          title="保存将生成新修订，原版本与已绑定工单保持不变。"
+          type="info"
+          :closable="false"
+          show-icon
+        />
+        <el-alert
+          v-if="editingDraft"
+          title="保存后请在学习草稿列表预览新修订，核对物料与完工策略后再确认启用。"
+          type="warning"
+          :closable="false"
+          show-icon
+        />
         <el-divider content-position="left">基本信息</el-divider>
         <el-form-item label="名称" required>
           <el-input v-model="form.name" placeholder="模板名称" maxlength="100" show-word-limit />
         </el-form-item>
         <el-form-item label="版本">
-          <el-input v-model="form.version" placeholder="如 1.0" />
+          <el-input
+            v-model="form.version"
+            :disabled="editingDraft"
+            :placeholder="editingDraft ? '草稿版本，启用时将生成 1.0' : '如 1.0；保留原值将自动生成新修订号'"
+            maxlength="20"
+          />
         </el-form-item>
         <el-form-item label="产品型号">
           <el-input v-model="form.product_model" placeholder="可选" />
         </el-form-item>
         <el-form-item label="描述">
           <el-input v-model="form.description" type="textarea" :rows="3" placeholder="模板说明" />
+        </el-form-item>
+
+        <el-divider content-position="left">放行要求</el-divider>
+        <el-form-item label="物料核对">
+          <el-radio-group v-model="form.release_policy.material_check_required">
+            <el-radio :value="true">必须完成</el-radio>
+            <el-radio :value="false">本工序不适用</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="form.release_policy.material_check_required" label="必需物料">
+          <el-select
+            v-model="form.release_policy.required_bom_items"
+            multiple filterable allow-create default-first-option
+            style="width: 100%"
+            placeholder="输入物料编码并回车，逐项添加"
+          />
+        </el-form-item>
+        <el-alert
+          v-if="form.release_policy.material_check_required && !form.release_policy.required_bom_items.length"
+          title="必需物料清单未配置，工单不会自动放行。请补齐清单；无需物料核对时明确选择不适用。"
+          type="warning" :closable="false" show-icon
+        />
+        <el-form-item label="完工检查">
+          <el-radio-group v-model="form.release_policy.completion_check_required">
+            <el-radio :value="true">必须通过</el-radio>
+            <el-radio :value="false">本工序不适用</el-radio>
+          </el-radio-group>
         </el-form-item>
 
         <el-divider content-position="left">步骤</el-divider>
@@ -507,7 +597,7 @@ onMounted(loadTemplates);
 
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="handleSave">{{ editingId === null ? "创建" : "保存" }}</el-button>
+        <el-button type="primary" :loading="saving" :disabled="editingLoading || publishing" @click="handleSave">{{ editingId === null ? "创建" : (editingDraft ? "保存草稿修订" : "保存为新修订") }}</el-button>
       </template>
     </el-dialog>
 
@@ -520,6 +610,15 @@ onMounted(loadTemplates);
             {{ previewTemplate.product_model || "—" }}
           </el-descriptions-item>
           <el-descriptions-item label="描述">{{ previewTemplate.description || "—" }}</el-descriptions-item>
+          <el-descriptions-item label="物料核对">
+            {{ normalizeReleasePolicy(previewTemplate.release_policy).material_check_required ? "必须完成" : "本工序不适用" }}
+          </el-descriptions-item>
+          <el-descriptions-item label="必需物料">
+            {{ normalizeReleasePolicy(previewTemplate.release_policy).required_bom_items.join("、") || "未配置" }}
+          </el-descriptions-item>
+          <el-descriptions-item label="完工检查">
+            {{ normalizeReleasePolicy(previewTemplate.release_policy).completion_check_required ? "必须通过" : "本工序不适用" }}
+          </el-descriptions-item>
         </el-descriptions>
 
         <el-divider content-position="left">步骤</el-divider>
@@ -636,5 +735,13 @@ onMounted(loadTemplates);
 
 .preview-tag {
   margin-right: 0;
+}
+
+.draft-section {
+  margin-top: 24px;
+}
+
+.draft-alert {
+  margin-bottom: 12px;
 }
 </style>

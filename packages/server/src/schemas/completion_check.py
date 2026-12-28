@@ -1,17 +1,29 @@
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class CompletionCheckCreate(BaseModel):
     workorder_id: int
+    run_id: str | None = None
+    template_revision: str | None = None
     result: str = Field(..., pattern="^(PASS|FAIL|REWORK|REVIEW)$")
     check_items: list[dict[str, Any]] = []
     completion_photo_url: str = ""
     reference_photo_url: str = ""
     similarity_score: float | None = Field(default=None, ge=0, le=1)
     defects: str = ""
+
+    @model_validator(mode="after")
+    def pass_needs_clean_items(self) -> "CompletionCheckCreate":
+        if self.result != "PASS":
+            return self
+        from src.services.release_gate import completion_items_valid
+
+        if not completion_items_valid(self.check_items) or self.defects.strip():
+            raise ValueError("合格完工检验必须逐项通过且不能同时记录缺陷")
+        return self
 
 
 class CompletionCheckResponse(BaseModel):

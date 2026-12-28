@@ -122,6 +122,10 @@ jobs:
         working-directory: packages/web
         run: pnpm exec vue-tsc --noEmit
 
+      - name: 运行防错界面回归
+        working-directory: packages/web
+        run: pnpm test
+
       - name: 生产构建
         working-directory: packages/web
         run: pnpm build
@@ -145,12 +149,15 @@ jobs:
 
       # 直接扫锁文件：扫描对象与生产镜像实际安装的版本完全一致
       - name: 扫描 Server 依赖
-        run: pip-audit -r packages/server/requirements.lock --desc
-        continue-on-error: true
+        run: pip-audit -r packages/server/requirements.lock --format json -o server-audit.json || true
 
       - name: 扫描 Edge 依赖
-        run: pip-audit -r packages/edge/requirements.lock --desc
-        continue-on-error: true
+        run: pip-audit -r packages/edge/requirements.lock --format json -o edge-audit.json || true
+
+      - name: 高危漏洞阻断
+        run: |
+          python scripts/audit_gate.py server-audit.json
+          python scripts/audit_gate.py edge-audit.json
 
       - uses: pnpm/action-setup@v4
         with:
@@ -160,8 +167,7 @@ jobs:
         working-directory: packages/web
         run: |
           pnpm install --frozen-lockfile --ignore-scripts
-          pnpm audit --prod
-        continue-on-error: true
+          pnpm audit --prod --audit-level=high
 
   docker-build:
     name: Docker 镜像构建

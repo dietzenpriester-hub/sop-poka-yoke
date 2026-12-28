@@ -18,6 +18,9 @@ class AlertEvent(Base):
     message = Column(Text, default="")
     video_url = Column(String(512), default="")
     acknowledged = Column(String(8), default="0")
+    acknowledged_by = Column(String(64), default="")
+    shelved_until = Column(DateTime(timezone=True), nullable=True)
+    priority = Column(String(16), default="medium")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     workorder = relationship("WorkOrder", back_populates="alerts")

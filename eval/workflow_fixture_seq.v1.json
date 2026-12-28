@@ -1,0 +1,29 @@
+{
+  "schema_version": "workflow.v1",
+  "mode": "offline_shadow",
+  "process": {
+    "id": "demo_fixture",
+    "revision": "demo-1",
+    "steps": [
+      {"step_id": "pick", "capability": "pick", "version": 1, "part_no": "P", "source_slot": "SRC", "slot_id": "SRC", "depends_on": []},
+      {"step_id": "into_fixture", "capability": "place", "version": 1, "part_no": "P", "slot_id": "FIX", "depends_on": ["pick"]},
+      {"step_id": "unload", "capability": "place", "version": 1, "part_no": "P", "slot_id": "OUT", "depends_on": ["into_fixture"]},
+      {"step_id": "final", "capability": "inspect", "version": 1, "depends_on": ["unload"], "require_current_slots": ["OUT"]}
+    ],
+    "materials": [{"part_no": "P", "allowed_slots": ["SRC", "FIX", "OUT"]}],
+    "controlled_slots": ["SRC", "FIX", "OUT"],
+    "forbid_extra_parts": true,
+    "invalidate_dependents_on_removal": true
+  },
+  "station_profiles": [
+    {
+      "station_code": "FIX-1",
+      "source": "sim-fix",
+      "slots": {
+        "SRC": [0.05, 0.3, 0.3, 0.8],
+        "FIX": [0.35, 0.3, 0.65, 0.8],
+        "OUT": [0.7, 0.3, 0.95, 0.8]
+      }
+    }
+  ]
+}

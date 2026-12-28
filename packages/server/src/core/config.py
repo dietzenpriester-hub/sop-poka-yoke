@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     JWT_EXPIRE_HOURS: int = 24
     DEV_MODE: bool = False
     EDGE_SECRET: str = DEFAULT_EDGE_SECRET
+    MES_API_URL: str = ""
 
     # AI 分析配置
     OLLAMA_URL: str = "http://localhost:11434"
@@ -83,9 +84,7 @@ class Settings(BaseSettings):
         if is_production:
             detail = "；".join(problems)
             logger.error("生产环境密钥配置不合格，拒绝启动: {}", detail)
-            raise RuntimeError(
-                f"生产环境存在不安全的默认配置，请先设置对应环境变量后再启动：{detail}"
-            )
+            raise RuntimeError(f"生产环境存在不安全的默认配置，请先设置对应环境变量后再启动：{detail}")
 
         for problem in problems:
             logger.warning("{}（生产环境将拒绝启动）", problem)

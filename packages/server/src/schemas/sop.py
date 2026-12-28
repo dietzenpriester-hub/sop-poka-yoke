@@ -1,10 +1,12 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, StrictBool, ConfigDict, Field, field_validator
 
 
 class SOPStepSchema(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     name: str = Field(..., min_length=1, max_length=200)
     description: str = ""
     required_objects: list[str] = Field(default_factory=list)
@@ -35,12 +37,61 @@ class SOPStepSchema(BaseModel):
         return value
 
 
+class FixturePilot(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["strict_shadow"]
+    reference_b64: str = Field(min_length=1, max_length=2_800_000)
+    items: list[str] = Field(min_length=1)
+
+
+class ReleasePolicy(BaseModel):
+    material_check_required: bool = True
+    required_bom_items: list[str] = Field(default_factory=list)
+    completion_check_required: bool = True
+    pilot: FixturePilot | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @field_validator("required_bom_items")
+    @classmethod
+    def normalize_bom(cls, value: list[str]) -> list[str]:
+        items: list[str] = []
+        for raw in value:
+            text = raw.strip()
+            if text and text not in items:
+                items.append(text)
+        return items
+
+
 class SOPCreate(BaseModel):
     name: str = Field(..., max_length=100)
     version: str = "1.0"
     steps: list[SOPStepSchema]
     product_model: str | None = None
     description: str = ""
+    release_policy: ReleasePolicy = Field(default_factory=ReleasePolicy)
+
+
+class ExplicitReleasePolicy(ReleasePolicy):
+    """草稿启用要求明确选择物料与完工检查适用性。"""
+
+    material_check_required: StrictBool = Field(...)
+    completion_check_required: StrictBool = Field(...)
+
+
+class SOPPublishRequest(BaseModel):
+    """仅启用已保存的步骤，发布请求不得临时替换学习证据。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirm: StrictBool
+    version: str = Field(default="1.0", max_length=20)
+    release_policy: ExplicitReleasePolicy
+
+    @field_validator("confirm")
+    @classmethod
+    def require_explicit_confirm(cls, value: bool) -> bool:
+        if value is not True:
+            raise ValueError("启用前必须由管理员显式确认")
+        return value
 
 
 class SOPResponse(BaseModel):
@@ -50,6 +101,7 @@ class SOPResponse(BaseModel):
     steps: list[dict[str, Any]]
     product_model: str | None
     description: str
+    release_policy: dict[str, Any] | None = None
     is_active: bool
     created_at: datetime
     updated_at: datetime

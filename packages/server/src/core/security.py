@@ -17,7 +17,15 @@ _DEV_TOKEN = "dev-token"
 _dev_mode_warned = False
 
 
-def create_access_token(user_id: int, role: str | None = None, expires_delta: timedelta | None = None) -> str:
+KNOWN_ROLES = {"admin", "supervisor", "quality", "process", "operator"}
+
+
+def create_access_token(
+    user_id: int,
+    role: str | None = None,
+    expires_delta: timedelta | None = None,
+    station_scope: list[str] | None = None,
+) -> str:
     """签发 HS256 JWT，包含 exp、sub（user_id）、role（缺省为 operator）。"""
     settings = get_settings()
     if expires_delta is None:
@@ -29,6 +37,8 @@ def create_access_token(user_id: int, role: str | None = None, expires_delta: ti
         "sub": str(user_id),
         "role": effective_role,
     }
+    if station_scope is not None:
+        payload["stations"] = list(station_scope)
     return jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
 
 
@@ -65,7 +75,10 @@ def verify_token(token: str) -> dict:
         except ValueError as e:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="无效 token") from e
         role = str(payload.get("role", ""))
-        return {"user_id": user_id, "role": role}
+        stations = payload.get("stations", None)
+        if stations is not None and not isinstance(stations, list):
+            stations = None
+        return {"user_id": user_id, "role": role, "stations": stations}
     except jwt.PyJWTError as e:
         logger.debug("JWT 校验失败: {}", e)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="无效 token") from e
@@ -85,3 +98,32 @@ async def require_admin(user: dict = Depends(get_current_user)) -> dict:
     if user.get("role") != "admin":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="需要管理员权限")
     return user
+
+
+def require_roles(*roles: str):
+    """管理员始终通过。其余角色必须落在给定职责里。"""
+    allowed = set(roles) | {"admin"}
+
+    async def _dep(user: dict = Depends(get_current_user)) -> dict:
+        if user.get("role") not in allowed:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="权限不足")
+        return user
+
+    return _dep
+
+
+def scoped_station_codes(user: dict) -> list[str] | None:
+    """None 表示不限制。空列表表示显式没有任何工位权限。"""
+    if user.get("role") == "admin":
+        return None
+    stations = user.get("stations", None)
+    if stations is None:
+        return None
+    return [str(code) for code in stations if str(code).strip()]
+
+
+def station_allowed(user: dict, station_code: str) -> bool:
+    allowed = scoped_station_codes(user)
+    if allowed is None:
+        return True
+    return station_code in allowed

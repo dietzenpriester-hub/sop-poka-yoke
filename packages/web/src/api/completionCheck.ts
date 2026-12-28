@@ -7,7 +7,7 @@ export interface CompletionCheckItem {
   check_items: Record<string, unknown>[] | null;
   completion_photo_url: string;
   reference_photo_url: string;
-  similarity_score: number;
+  similarity_score: number | null;
   defects: string;
   checked_at: string;
 }
@@ -36,4 +36,39 @@ export const completionCheckApi = {
     api.get<CompletionCheckItem[]>(`/completion-check/workorder/${workorderId}`),
   stats: (params?: { workorder_id?: number }) =>
     api.get<CompletionCheckStats>("/completion-check/stats", { params }),
+};
+
+export interface ShadowReview {
+  id: number;
+  station_code: string;
+  cycle: string;
+  start: number;
+  end: number;
+  result: "PASS" | "NG" | "REVIEW";
+  left: string;
+  right: string;
+  receipt: "MATCH" | "MISMATCH" | "REVIEW";
+  receipt_sec: number | null;
+  patch_times: number[];
+  scan_times: number[];
+  workorder_id: number | null;
+  final_check: "MATCH" | "REVIEW";
+  standard_sha256: string | null;
+  video_sha256: string;
+  same_as_reference: boolean;
+  warnings: string[];
+  defects: string[];
+  frames: { sec: number; left: number | null; right: number | null }[];
+  has_clip: boolean;
+}
+
+export interface ShadowDetail extends ShadowReview {
+  images: string[];
+  video_url: string | null;
+}
+
+export const shadowApi = {
+  list: (params: { skip: number; limit: number; station_code?: string; result?: string }) =>
+    api.get<{ items: ShadowReview[]; total: number }>("/eyewear-reviews/", { params }),
+  detail: (id: number) => api.get<ShadowDetail>(`/eyewear-reviews/${id}`),
 };

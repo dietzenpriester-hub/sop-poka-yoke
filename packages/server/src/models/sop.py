@@ -12,6 +12,7 @@ class SOPTemplate(Base):
     name = Column(String(100), nullable=False)
     version = Column(String(20), default="1.0")
     steps = Column(JSON, nullable=False)
+    release_policy = Column(JSON, nullable=True)
     product_model = Column(String(100))
     description = Column(Text, default="")
     is_active = Column(Boolean, default=True)

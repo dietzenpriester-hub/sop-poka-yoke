@@ -13,9 +13,13 @@ topic read sop/+/alert/raise
 topic read sop/+/workorder/start
 topic read sop/+/workorder/done
 topic read sop/+/heartbeat
+topic read sop/+/status
 topic read sop/+/sync/queue
 topic read sop/+/detection
+topic read sop/+/material/check
+topic read sop/+/completion/check
 topic write sop/+/command
+topic write sop/+/step/ack
 
 # --- 边缘设备：每个工位一段，topic 中的 ST-01 换成实际 station_id ---
 user sop_edge_ST-01
@@ -26,5 +30,9 @@ topic write sop/ST-01/alert/raise
 topic write sop/ST-01/workorder/start
 topic write sop/ST-01/workorder/done
 topic write sop/ST-01/heartbeat
+topic write sop/ST-01/status
 topic write sop/ST-01/sync/queue
 topic write sop/ST-01/detection
+topic write sop/ST-01/material/check
+topic write sop/ST-01/completion/check
+topic read sop/ST-01/step/ack

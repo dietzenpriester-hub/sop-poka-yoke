@@ -124,3 +124,32 @@ async def user_with_password(db_session):
     await db_session.commit()
     await db_session.refresh(u)
     return u
+
+
+@pytest.fixture
+async def run_factory(db_session):
+    """通过真实开测服务生成已绑定运行；默认该测试工序明确不适用额外检验。"""
+    from uuid import uuid4
+    from src.models.station import Station
+    from src.models.sop import SOPTemplate
+    from src.schemas.workorder import WorkOrderCreate
+    from src.services.workorder_service import WorkOrderService
+
+    async def create(sn="SN-TEST", *, station=None, steps=None, policy=None):
+        if station is None:
+            station = Station(name="测试工位", edge_device_id="edge-" + uuid4().hex)
+            db_session.add(station)
+            await db_session.flush()
+        template = SOPTemplate(
+            name="测试模板", version="1.0", is_active=True,
+            steps=steps if steps is not None else [{"name": "检查", "is_optional": False}],
+            release_policy=policy if policy is not None else {
+                "material_check_required": False, "required_bom_items": [], "completion_check_required": False,
+            },
+        )
+        db_session.add(template)
+        await db_session.flush()
+        return await WorkOrderService.create(db_session, WorkOrderCreate(
+            sn=sn, station_id=station.id, sop_template_id=template.id,
+        ))
+    return create

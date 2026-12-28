@@ -3,17 +3,67 @@
   "$id": "https://sop-poka-yoke.local/schemas/workorder.schema.json",
   "title": "WorkOrder",
   "type": "object",
-  "required": ["sn", "station_id", "status"],
+  "required": [
+    "id",
+    "sn",
+    "station_id",
+    "station_code",
+    "sop_template_id",
+    "run_id",
+    "template_revision",
+    "status"
+  ],
   "properties": {
-    "sn": { "type": "string" },
-    "station_id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]+$" },
-    "sop_template_id": { "type": "integer" },
+    "sn": {
+      "type": "string"
+    },
+    "station_id": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "sop_template_id": {
+      "type": "integer"
+    },
     "status": {
       "type": "string",
-      "enum": ["pending", "running", "complete", "error", "cancelled"]
+      "enum": [
+        "running",
+        "awaiting_review",
+        "done",
+        "aborted"
+      ]
     },
-    "operator_id": { "type": "string" },
-    "started_at_unix": { "type": "number" },
-    "completed_at_unix": { "type": "number" }
-  }
+    "operator_id": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "started_at_unix": {
+      "type": "number"
+    },
+    "completed_at_unix": {
+      "type": "number"
+    },
+    "id": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "station_code": {
+      "type": "string",
+      "minLength": 1
+    },
+    "run_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "template_revision": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "template_snapshot": {
+      "type": "object"
+    }
+  },
+  "description": "新运行实例；历史无运行编号记录仅供追溯，不满足开测条件。"
 }

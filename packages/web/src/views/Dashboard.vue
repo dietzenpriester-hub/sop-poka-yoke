@@ -13,15 +13,31 @@ import { useECharts } from "@/composables/useECharts";
 import {
   dashboardApi,
   type DashboardOverview,
+  type FleetStation,
   type HourlyTrend,
   type RecentAlert,
   type StationStatusItem,
 } from "@/api/dashboard";
+import { useFleetWebSocket } from "@/composables/useWebSocket";
+import { useRealtimeStore } from "@/stores/realtime";
 import { severityTagType } from "@/utils/severity";
 
 const overview = ref<DashboardOverview | null>(null);
 const stationStatus = ref<StationStatusItem[]>([]);
+const fleet = ref<FleetStation[]>([]);
+const fleetSummary = ref({ quarantine_total: 0, release_blocked: 0 });
 const recentAlerts = ref<RecentAlert[]>([]);
+const realtime = useRealtimeStore();
+const fleetSocket = useFleetWebSocket((stationId, data) => {
+  const payload = (data as { payload?: Record<string, unknown> }).payload || {};
+  realtime.updateStation({
+    station_id: stationId,
+    status: String(payload.status || "live"),
+    current_step: String(payload.current_step_name || ""),
+    work_order_sn: String(payload.work_order_sn || ""),
+    updated_at: Date.now(),
+  });
+});
 const loading = ref(false);
 
 const { chartRef: trendChartRef, setOption: setTrendOption, resize: resizeTrend } = useECharts();
@@ -91,6 +107,26 @@ async function loadDashboard() {
     }
     if (alRes.status === "fulfilled") recentAlerts.value = alRes.value.data;
     if (trRes.status === "fulfilled") applyTrendChart(trRes.value.data);
+    try {
+      const fleetRes = await dashboardApi.fleetHealth();
+      fleet.value = fleetRes.data.stations;
+      fleetSummary.value = {
+        quarantine_total: fleetRes.data.quarantine_total,
+        release_blocked: fleetRes.data.release_blocked,
+      };
+      for (const station of fleetRes.data.stations) {
+        realtime.updateStation({
+          station_id: station.station_code,
+          status: station.health,
+          current_step: station.quality_interlock || "",
+          work_order_sn: "",
+          updated_at: Date.now(),
+        });
+      }
+      fleetSocket.sync(fleetRes.data.stations.map((station) => station.station_code));
+    } catch {
+      ElMessage.warning("工位健康数据加载失败");
+    }
 
     const failed = results.filter((r) => r.status === "rejected").length;
     if (failed > 0) ElMessage.warning(`部分仪表盘数据加载失败（${failed}/4）`);
@@ -227,6 +263,31 @@ const statItems: StatItem[] = [
         </el-col>
       </el-row>
       <el-empty v-if="!loading && stationStatus.length === 0" description="暂无工位数据" :image-size="80" />
+    </div>
+
+    <div style="margin-top: 8px">
+      <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px">
+        <h3 style="margin: 0; font-size: 15px; font-weight: 600">工位健康与质量门禁</h3>
+        <el-tag size="small" type="warning">待复核 {{ fleetSummary.release_blocked }}</el-tag>
+        <el-tag size="small" type="info">待核对 {{ fleetSummary.quarantine_total }}</el-tag>
+      </div>
+      <el-table :data="fleet" size="small" empty-text="暂无工位健康数据">
+        <el-table-column prop="name" label="工位" min-width="120" />
+        <el-table-column prop="health" label="链路" width="90" />
+        <el-table-column label="闭锁" min-width="160">
+          <template #default="{ row }">{{ row.interlock_reasons.join("、") || "无" }}</template>
+        </el-table-column>
+        <el-table-column prop="quality_interlock" label="质量信号" width="110" />
+        <el-table-column prop="quarantine_count" label="待核对" width="90" />
+        <el-table-column prop="awaiting_review" label="待复核" width="90" />
+        <el-table-column label="未确认报警" min-width="140">
+          <template #default="{ row }">
+            <span v-if="Object.keys(row.open_alerts).length === 0">0</span>
+            <span v-else>{{ Object.entries(row.open_alerts).map(([key, value]) => `${key} ${value}`).join(" / ") }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="shelved_alerts" label="搁置中" width="90" />
+      </el-table>
     </div>
   </div>
 </template>

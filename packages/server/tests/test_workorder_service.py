@@ -1,56 +1,66 @@
-"""工单服务 WorkOrderService 单元测试。"""
-
+"""工单运行身份、版本冻结及完工门禁回归。"""
 import pytest
+from pydantic import ValidationError
+from sqlalchemy import select
 
+from src.models.sop import SOPTemplate
 from src.models.workorder import StepRecord
 from src.schemas.workorder import WorkOrderCreate
-from src.services.workorder_service import WorkOrderService
+from src.services.workorder_service import WorkOrderService as Service
 
 
-_svc = WorkOrderService()
+async def test_create_binds_snapshot_and_unique_run(db_session, run_factory):
+    first = await run_factory("SN-001")
+    second = await run_factory("SN-001")
+    assert first.run_id != second.run_id
+    assert len(first.template_revision) == 64
+    template = (await db_session.execute(select(SOPTemplate).where(SOPTemplate.id == first.sop_template_id))).scalar_one()
+    template.steps = [{"name": "后来改动"}]
+    await db_session.commit()
+    assert first.template_snapshot["steps"][0]["name"] == "检查"
 
 
-@pytest.mark.asyncio
-async def test_create_workorder(db_session):
-    data = WorkOrderCreate(sn="SN-001", status="running")
-    wo = await _svc.create(db_session, data)
-    assert wo.id is not None
-    assert wo.sn == "SN-001"
+async def test_create_requires_station_and_template(db_session):
+    with pytest.raises(ValueError, match="绑定"):
+        await Service.create(db_session, WorkOrderCreate(sn="SN-UNBOUND"))
+
+
+def test_create_cannot_directly_claim_done():
+    with pytest.raises(ValidationError):
+        WorkOrderCreate(sn="SN-DONE", status="done")
+
+
+async def test_zero_steps_cannot_complete(db_session, run_factory):
+    wo = await run_factory()
+    with pytest.raises(ValueError, match="必做步骤"):
+        await Service.complete(db_session, wo)
     assert wo.status == "running"
 
 
-@pytest.mark.asyncio
-async def test_create_workorder_done_sets_end_time(db_session):
-    data = WorkOrderCreate(sn="SN-DONE", status="done")
-    wo = await _svc.create(db_session, data)
-    assert wo.status == "done"
-    assert wo.end_time is not None
+async def test_station_cannot_have_two_active_runs(db_session, run_factory):
+    from src.models.station import Station
+    first = await run_factory()
+    station = await db_session.get(Station, first.station_id)
+    with pytest.raises(ValueError, match="已有"):
+        await run_factory("SN-SECOND", station=station)
 
 
-@pytest.mark.asyncio
-async def test_list_workorders_with_pagination(db_session):
+async def test_create_blocks_missing_bom_policy(db_session, run_factory):
+    with pytest.raises(ValueError, match="BOM"):
+        await run_factory(policy={"material_check_required": True, "required_bom_items": [], "completion_check_required": True})
+
+
+async def test_list_workorders_with_pagination(db_session, run_factory):
     for i in range(3):
-        await _svc.create(db_session, WorkOrderCreate(sn=f"SN-P{i}", status="running"))
-    items, total = await _svc.list_workorders(db_session, skip=0, limit=2)
+        await run_factory(f"SN-P{i}")
+    items, total = await Service.list_workorders(db_session, skip=0, limit=2)
     assert total == 3
     assert len(items) == 2
 
 
-@pytest.mark.asyncio
-async def test_delete_workorder_with_steps_warns(db_session):
-    wo = await _svc.create(db_session, WorkOrderCreate(sn="SN-DEL", status="running"))
-    db_session.add(
-        StepRecord(
-            workorder_id=wo.id,
-            step_index=1,
-            step_name="一步",
-            result="OK",
-        )
-    )
+async def test_delete_workorder_with_steps_warns(db_session, run_factory):
+    wo = await run_factory("SN-DEL")
+    db_session.add(StepRecord(workorder_id=wo.id, step_index=0, step_name="检查", result="OK"))
     await db_session.commit()
-
-    wo2 = await _svc.get_by_id(db_session, wo.id)
-    assert wo2 is not None
-    with pytest.raises(ValueError) as exc:
-        await _svc.delete(db_session, wo2)
-    assert "步骤" in str(exc.value)
+    with pytest.raises(ValueError, match="步骤"):
+        await Service.delete(db_session, wo)

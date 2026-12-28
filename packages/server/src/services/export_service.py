@@ -216,7 +216,7 @@ async def export_completion_checks(db: AsyncSession, **filters) -> bytes:
         ws.cell(row=idx, column=1, value=r.id)
         ws.cell(row=idx, column=2, value=r.workorder_id)
         ws.cell(row=idx, column=3, value=_RESULT_MAP.get(r.result, r.result))
-        ws.cell(row=idx, column=4, value=f"{r.similarity_score:.1%}" if r.similarity_score else "")
+        ws.cell(row=idx, column=4, value=f"{r.similarity_score:.1%}" if r.similarity_score is not None else "未评分")
         ws.cell(row=idx, column=5, value=r.defects)
         ws.cell(row=idx, column=6, value=_fmt_dt(r.checked_at))
 

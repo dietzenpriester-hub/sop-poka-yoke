@@ -3,15 +3,97 @@
   "$id": "https://sop-poka-yoke.local/schemas/step_record.schema.json",
   "title": "StepRecord",
   "type": "object",
-  "required": ["work_order_sn", "step_index", "result", "ts_unix"],
+  "required": [
+    "workorder_id",
+    "work_order_sn",
+    "run_id",
+    "station_code",
+    "sop_template_id",
+    "template_revision",
+    "event_id",
+    "event",
+    "step_index",
+    "result"
+  ],
   "properties": {
-    "work_order_sn": { "type": "string" },
-    "step_index": { "type": "integer", "minimum": 0 },
-    "step_name": { "type": "string" },
-    "result": { "type": "string", "enum": ["OK", "NG", "SKIP", "OVERRIDE"] },
-    "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
-    "ts_unix": { "type": "number" },
-    "video_clip_url": { "type": "string" },
-    "snapshot_url": { "type": "string" }
-  }
+    "sequence": {"type": "integer", "minimum": 1, "description": "强顺序试点的采集端事件序号，补传不变"},
+    "attempt_id": {"type": "string", "minLength": 1, "description": "试点启动确认的执行批次"},
+    "work_order_sn": {
+      "type": "string"
+    },
+    "step_index": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "step_name": {
+      "type": "string"
+    },
+    "result": {
+      "type": "string",
+      "enum": [
+        "OK",
+        "NG",
+        "REVIEW",
+        "TIMEOUT",
+        "OVERRIDE"
+      ]
+    },
+    "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "ts_unix": {
+      "type": "number"
+    },
+    "video_clip_url": {
+      "type": "string"
+    },
+    "snapshot_url": {
+      "type": "string"
+    },
+    "workorder_id": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "run_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "station_code": {
+      "type": "string",
+      "minLength": 1
+    },
+    "sop_template_id": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "template_revision": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "event_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "event": {
+      "type": "string",
+      "enum": [
+        "step_ok",
+        "step_ng",
+        "step_review",
+        "timeout",
+        "override_ok",
+        "complete"
+      ]
+    },
+    "video_url": {
+      "type": "string"
+    },
+    "quality_release_status": {
+      "const": "pending"
+    }
+  },
+  "description": "complete 表示边缘作业结束，服务端统一门禁决定是否检验合格；缺少身份的旧事件保留待核对。"
 }

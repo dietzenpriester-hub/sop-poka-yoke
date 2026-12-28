@@ -1,0 +1,55 @@
+{
+  "role": "example",
+  "station": "FIXTURE-DEMO",
+  "camera": "CAM-DEMO",
+  "product": "样件占位",
+  "quality_approval": null,
+  "process_approval": null,
+  "cycle_sec": null,
+  "max_confirmation_sec": null,
+  "detector_sha256": null,
+  "vlm_model": null,
+  "reference_recordings": [],
+  "tuning_recordings": [],
+  "cases": [],
+  "template": {
+    "name": "治具取放三步示范（仅离线）",
+    "version": "pilot-0",
+    "steps": [
+      {
+        "name": "从上料区取起样件",
+        "action_type": "pick",
+        "object_class": "cup",
+        "evidence_mode": "geometry",
+        "source_roi": [0.02, 0.25, 0.30, 0.80],
+        "is_optional": false
+      },
+      {
+        "name": "放入治具定位区",
+        "action_type": "place",
+        "object_class": "cup",
+        "evidence_mode": "geometry",
+        "target_roi": [0.36, 0.25, 0.64, 0.80],
+        "is_optional": false
+      },
+      {
+        "name": "移至下料区并放稳",
+        "action_type": "place",
+        "object_class": "cup",
+        "evidence_mode": "geometry",
+        "target_roi": [0.70, 0.25, 0.98, 0.80],
+        "is_optional": false
+      }
+    ],
+    "release_policy": {
+      "material_check_required": true,
+      "required_bom_items": ["cup"],
+      "completion_check_required": true,
+      "pilot": {
+        "mode": "strict_shadow",
+        "items": ["样件位于下料区指定位置", "治具定位区已清空"],
+        "reference_b64": ""
+      }
+    }
+  }
+}

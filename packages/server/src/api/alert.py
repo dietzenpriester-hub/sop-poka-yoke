@@ -112,6 +112,7 @@ async def create_alert(
     await db.refresh(alert)
 
     from src.services import notification_service
+
     notification_service.fire_and_forget_alert(
         alert_type=alert.alert_type,
         severity=alert.severity,
@@ -138,13 +139,17 @@ async def get_alert(
     return alert
 
 
+class AlertShelve(BaseModel):
+    minutes: int = 30
+
+
 @router.put("/{alert_id}/acknowledge")
 async def acknowledge_alert(
     alert_id: int,
     db: AsyncSession = Depends(get_db),
-    _: dict = Depends(get_current_user),
+    user: dict = Depends(get_current_user),
 ):
-    """确认（处理）报警。"""
+    """确认（处理）报警。搁置不等于确认，确认人写入记录。"""
     result = await db.execute(select(AlertEvent).where(AlertEvent.id == alert_id))
     alert = result.scalar_one_or_none()
     if not alert:
@@ -152,22 +157,46 @@ async def acknowledge_alert(
     if alert.acknowledged == "1":
         return {"message": "该报警已确认", "id": alert_id}
     alert.acknowledged = "1"
+    alert.acknowledged_by = str(user.get("user_id") or "")
     await db.commit()
-    return {"message": "已确认", "id": alert_id}
+    return {"message": "已确认", "id": alert_id, "acknowledged_by": alert.acknowledged_by}
+
+
+@router.put("/{alert_id}/shelve")
+async def shelve_alert(
+    alert_id: int,
+    body: AlertShelve,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
+    """临时搁置报警显示。到期后重新出现，且不能代替放行门禁里的确认。"""
+    from datetime import datetime, timedelta, timezone
+
+    if not 5 <= body.minutes <= 120:
+        raise HTTPException(status_code=422, detail="搁置时间需在 5 到 120 分钟")
+    alert = (await db.execute(select(AlertEvent).where(AlertEvent.id == alert_id))).scalar_one_or_none()
+    if alert is None:
+        raise HTTPException(status_code=404, detail="报警不存在")
+    if alert.acknowledged == "1":
+        raise HTTPException(status_code=409, detail="已确认报警无需搁置")
+    alert.shelved_until = datetime.now(timezone.utc) + timedelta(minutes=body.minutes)
+    alert.acknowledged_by = str(user.get("user_id") or "")
+    await db.commit()
+    return {"id": alert_id, "shelved_until": alert.shelved_until, "acknowledged": alert.acknowledged}
 
 
 @router.put("/batch-acknowledge")
 async def batch_acknowledge(
     body: AlertBatchAck,
     db: AsyncSession = Depends(get_db),
-    _: dict = Depends(get_current_user),
+    user: dict = Depends(get_current_user),
 ):
     """批量确认报警。"""
     alert_ids = body.alert_ids
     result = await db.execute(
         update(AlertEvent)
         .where(AlertEvent.id.in_(alert_ids), AlertEvent.acknowledged == "0")
-        .values(acknowledged="1")
+        .values(acknowledged="1", acknowledged_by=str(user.get("user_id") or ""))
         .returning(AlertEvent.id)
     )
     updated_ids = [row[0] for row in result.fetchall()]

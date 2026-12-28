@@ -13,7 +13,7 @@ class WorkOrderCreate(BaseModel):
     sn: str = Field(..., max_length=64, pattern=WORKORDER_SN_PATTERN)
     station_id: int | None = None
     sop_template_id: int | None = None
-    status: Literal["running", "done"] = "running"
+    status: Literal["running"] = "running"
     operator_id: int | None = None
 
 

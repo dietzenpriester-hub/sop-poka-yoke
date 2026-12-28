@@ -62,6 +62,25 @@ class LearningService:
             self._pipeline = AnalysisPipeline()
         return self._pipeline
 
+    async def create_review_task(self, db: AsyncSession, example) -> str:
+        """难例只进入人工复核，不自动生成或激活模板。"""
+        task_id = str(uuid.uuid4())
+        task = LearningTask(
+            task_id=task_id,
+            product_model="难例回流",
+            process_name=str(example.reason or "待复核")[:100],
+            video_path="",
+            status="needs_review",
+            created_at=datetime.now(timezone.utc),
+            progress=0.0,
+            analysis_detail={"hard_example_id": example.id, "auto_activate": False, "run_id": example.run_id},
+        )
+        example.status = "linked"
+        example.learning_task_id = task_id
+        db.add(task)
+        await db.commit()
+        return task_id
+
     async def create_task(
         self, product_model: str, process_name: str, video_path: str, db: AsyncSession,
         guide: dict | None = None, *, source_only: bool = False,

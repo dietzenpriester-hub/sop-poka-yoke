@@ -9,12 +9,14 @@
 from __future__ import annotations
 
 import base64
+import copy
 import dataclasses
 import json
 import os
 import re
 import threading
 import time
+import uuid
 from pathlib import Path
 from queue import Empty, Full, Queue
 
@@ -28,9 +30,14 @@ from src.capture.rtsp_client import RTSPStream
 from src.capture.temporal_sampler import TemporalFrameSampler
 from src.comm.data_sync import OfflineDataSync, Priority
 from src.comm.mqtt_client import MQTTClient
+from src.engine.capture_interlock import CaptureInterlock, block_positive_action
+from src.engine.eval_baseline import alignment_mode_for_baseline, load_baseline
+from src.engine.model_identity import resolve_model_identity
 from src.engine.motion_evidence import MotionEvidenceEngine
 from src.engine.reference_alignment import ReferenceAlignmentEngine
+from src.engine.run_admission import admit_run, require_calibration
 from src.engine.state_machine import SOPStateMachine, SOPStatus
+from src.engine.station_evidence import MaterialWindow, completion_payload
 from src.engine.vlm_gate import VLMTriggerGate
 from src.inference.frame_policy import select_frames_for_step
 from src.inference.yolo_detector import create_detector
@@ -42,7 +49,12 @@ from src.protocol import (
     verify_command,
 )
 from src.storage.sqlite_store import SQLiteStore
+from src.hardware.quality_interlock import build_quality_interlock_from_env
+from src.observability.metrics import EdgeMetrics, start_metrics_server
 from src.tracking.byte_tracker import ByteTrackLite
+from shared.fixture_pilot import is_pilot, validate_pilot
+from shared.run_identity import template_revision
+from shared.workflow.compat import EDGE_PROTOCOLS, is_workflow_snapshot
 
 # 项目根目录：sop-poka-yoke/packages/edge/src/main.py → parents[2] = sop-poka-yoke/packages/edge
 EDGE_ROOT = Path(__file__).resolve().parents[1]
@@ -50,17 +62,15 @@ REPO_ROOT = EDGE_ROOT.parent.parent
 
 
 def _load_sop_template(template_id: int | str | None = None) -> dict:
-    """从 Server 边缘端专用接口拉取 SOP 模板（共享密钥认证，无需用户登录）。
-
-    参数 template_id 优先级最高，其次读取环境变量 SOP_TEMPLATE_ID，
-    都未指定时自动选取第一个激活模板。失败时回退到本地演示模板。
-    """
+    """读取唯一指定模板；加载失败时拒绝替换为其他模板或演示模板。"""
     import requests
 
     api_base = os.environ.get("SOP_API_BASE", "http://localhost:8000")
     headers = {"X-Edge-Secret": _get_edge_secret()}
 
-    tid = str(template_id) if template_id else os.environ.get("SOP_TEMPLATE_ID", "")
+    tid = str(template_id) if template_id is not None else os.environ.get("SOP_TEMPLATE_ID", "")
+    if not tid.isdigit() or int(tid) <= 0:
+        raise ValueError("必须指定有效的 SOP 模板 ID，禁止自动选取模板")
 
     def _fetch(url: str) -> dict | list | None:
         try:
@@ -72,22 +82,16 @@ def _load_sop_template(template_id: int | str | None = None) -> dict:
             logger.warning("请求异常: {} — {}", url, e)
         return None
 
-    if tid:
-        data = _fetch(f"{api_base}/api/edge/sop-templates/{tid}")
-        if data and isinstance(data, dict):
-            logger.info("从 API 加载 SOP 模板: {} (ID={})", data.get("name"), tid)
-            return data
-        logger.warning("指定模板 ID={} 加载失败，尝试自动选取", tid)
+    data = _fetch(f"{api_base}/api/edge/sop-templates/{tid}")
+    if not isinstance(data, dict):
+        raise ValueError(f"指定模板 ID={tid} 加载失败，工单不得启动")
+    _validate_template_snapshot(data, int(tid))
+    logger.info("从 API 加载指定 SOP 模板: {} (ID={})", data["name"], tid)
+    return data
 
-    templates = _fetch(f"{api_base}/api/edge/sop-templates")
-    if isinstance(templates, list):
-        if templates:
-            tpl = templates[0]
-            logger.info("自动选取 SOP 模板: {} (ID={})", tpl.get("name"), tpl.get("id"))
-            return tpl
-        logger.warning("服务端无激活 SOP 模板")
 
-    logger.warning("回退至本地演示模板，请确保服务端可访问")
+def _demo_template() -> dict:
+    """仅供显式非生产演示使用，与真实工单启动路径隔离。"""
     return {
         "name": "演示 SOP",
         "steps": [
@@ -95,6 +99,128 @@ def _load_sop_template(template_id: int | str | None = None) -> dict:
             {"name": "拧螺丝", "description": "拧入 PCB"},
         ],
     }
+
+
+def _validate_template_snapshot(snapshot: dict, expected_id: int) -> None:
+    if not isinstance(snapshot, dict) or type(snapshot.get("id")) is not int:
+        raise ValueError("模板快照缺少有效 id")
+    if snapshot["id"] != expected_id:
+        raise ValueError("模板快照 id 与工单指定模板不一致")
+    if not isinstance(snapshot.get("name"), str) or not snapshot["name"].strip():
+        raise ValueError("模板快照缺少名称")
+    if not isinstance(snapshot.get("version"), str) or not snapshot["version"].strip():
+        raise ValueError("模板快照缺少版本")
+    if not isinstance(snapshot.get("release_policy"), dict):
+        raise ValueError("模板快照缺少放行策略")
+    steps = snapshot.get("steps")
+    if not isinstance(steps, list) or not steps:
+        raise ValueError("模板快照必须包含非空步骤")
+    if any(
+        not isinstance(step, dict) or not isinstance(step.get("name"), str) or not step["name"].strip()
+        for step in steps
+    ):
+        raise ValueError("模板步骤格式或名称无效")
+
+
+def _validate_run_command(command: dict, station_id: str) -> tuple[dict, dict]:
+    """校验已鉴权命令中的冻结快照及执行身份，不读取可变模板。"""
+    workorder_id = command.get("workorder_id")
+    template_id = command.get("sop_template_id")
+    if type(workorder_id) is not int or workorder_id <= 0:
+        raise ValueError("启动命令缺少有效 workorder_id")
+    if type(template_id) is not int or template_id <= 0:
+        raise ValueError("启动命令缺少有效 sop_template_id")
+    run_id = command.get("run_id")
+    if not isinstance(run_id, str):
+        raise ValueError("启动命令缺少 run_id")
+    try:
+        if str(uuid.UUID(run_id)) != run_id:
+            raise ValueError("run_id 必须使用规范 UUID 格式")
+    except (ValueError, AttributeError) as exc:
+        raise ValueError("启动命令的 run_id 无效") from exc
+    if command.get("station_code") != station_id:
+        raise ValueError("启动命令工位与当前边缘工位不一致")
+    sn = command.get("work_order_sn", command.get("sn"))
+    if not isinstance(sn, str) or not sn.strip():
+        raise ValueError("启动命令缺少 work_order_sn")
+    revision = command.get("template_revision")
+    if not isinstance(revision, str) or re.fullmatch(r"[0-9a-f]{64}", revision) is None:
+        raise ValueError("启动命令缺少有效 template_revision")
+    snapshot = copy.deepcopy(command.get("template_snapshot"))
+    _validate_template_snapshot(snapshot, template_id)
+    if template_revision(snapshot) != revision:
+        raise ValueError("模板快照摘要不匹配，拒绝启动")
+    identity = {
+        "workorder_id": workorder_id,
+        "work_order_sn": sn,
+        "run_id": run_id,
+        "station_code": station_id,
+        "sop_template_id": template_id,
+        "template_revision": revision,
+    }
+    return identity, snapshot
+
+
+def _start_bound_run(
+    fsm: SOPStateMachine, command: dict, station_id: str, *, isolated_replay: bool = False,
+) -> dict:
+    """验证成功后一次性绑定执行身份；验证失败保留原状态。"""
+    if fsm.status != SOPStatus.IDLE:
+        raise ValueError("状态机非 IDLE，不能替换活动工单")
+    identity, snapshot = _validate_run_command(command, station_id)
+    if is_workflow_snapshot(snapshot):
+        raise ValueError("workflow.v1 新模板只能通过旁路回放入口执行，禁止降级到旧状态机")
+    if is_pilot(snapshot) != isolated_replay:
+        raise ValueError("试点与现场执行入口不可混用")
+    if isolated_replay:
+        validate_pilot(snapshot)
+        if fsm.global_detect:
+            raise ValueError("试点禁止全局无序识别")
+        identity["attempt_id"] = uuid.uuid4().hex
+    # 先验证步骤能完整构造，避免 load_template 中途失败留下半份模板。
+    SOPStateMachine(snapshot)
+    fsm.load_template(snapshot)
+    fsm.start(identity["work_order_sn"])
+    fsm.run_identity = identity
+    return identity
+
+
+def _bind_event_identity(payload: dict, identity: dict) -> dict:
+    """身份在产生事件时冻结；离线补传不得套用当前工单身份。"""
+    bound = {**payload, **identity, "demo": bool(identity.get("demo", False))}
+    if payload.get("event") == "complete":
+        bound.update(operation_complete=True, quality_release_status="pending")
+    return bound
+
+
+def _control_matches_run(command: dict, identity: dict, station_id: str) -> bool:
+    """控制命令必须命中当前执行，防止旧放行/重置命令作用于重测工单。"""
+    if command.get("station_code") != station_id:
+        return False
+    if not identity:
+        return command.get("command") == "reset" and not command.get("run_id")
+    return all(
+        command.get(key) == identity.get(key)
+        for key in (
+            "run_id",
+            "workorder_id",
+            "sop_template_id",
+            "template_revision",
+            "station_code",
+        )
+    )
+
+
+def _handle_step_ack(sync: OfflineDataSync, payload: object) -> bool:
+    """生产业务 ACK 仅接受 received is True，且核验待确认任务的 event_id/run_id/workorder_id。"""
+    if not isinstance(payload, dict) or payload.get("received") is not True:
+        return False
+    return sync.acknowledge(payload, require_identity=True)
+
+
+def _validate_runtime_mode() -> None:
+    if _is_production() and any(os.environ.get(name, "0") == "1" for name in ("SOP_AUTO_START", "SOP_AUTO_RECOVER")):
+        raise RuntimeError("生产环境禁止自动演示或 NG 自动恢复")
 
 
 def _try_init_modbus():
@@ -272,9 +398,7 @@ def _get_edge_secret() -> str:
     if secret and secret != _DEFAULT_EDGE_SECRET:
         return secret
     if _is_production():
-        raise RuntimeError(
-            "生产环境必须设置 SOP_EDGE_SECRET（不能沿用默认占位值），请配置后重新启动边缘端"
-        )
+        raise RuntimeError("生产环境必须设置 SOP_EDGE_SECRET（不能沿用默认占位值），请配置后重新启动边缘端")
     return secret or _DEFAULT_EDGE_SECRET
 
 
@@ -284,15 +408,41 @@ def _is_current_vlm_result(
     work_order_sn: str | None,
     step_index: int,
     perception_generation: int,
+    run_id: str,
 ) -> bool:
     """确认异步推理结果仍属于当前工单和步骤。"""
-    if not request_meta:
+    if not isinstance(request_meta, dict) or not request_meta:
         return False
     return (
         request_meta.get("work_order_sn") == (work_order_sn or "")
         and request_meta.get("step_index") == step_index
         and request_meta.get("perception_generation") == perception_generation
+        and bool(run_id)
+        and request_meta.get("run_id") == run_id
     )
+
+
+def _accept_online_vlm_result(
+    request_meta: dict,
+    *,
+    work_order_sn: str | None,
+    step_index: int,
+    perception_generation: int,
+    run_id: str,
+    interlock: CaptureInterlock,
+    now: float | None = None,
+) -> bool:
+    """在线消费 VLM 结果时同时核验身份与请求源帧时龄。"""
+    if not _is_current_vlm_result(
+        request_meta,
+        work_order_sn=work_order_sn,
+        step_index=step_index,
+        perception_generation=perception_generation,
+        run_id=run_id,
+    ):
+        return False
+    frame_timestamp = request_meta.get("frame_timestamp") if isinstance(request_meta, dict) else None
+    return interlock.request_source_frame_usable(frame_timestamp, now=now)
 
 
 def _evidence_mode(step) -> str:
@@ -314,6 +464,10 @@ def _make_vlm_advisory_for_geometry(action: dict, step) -> dict:
 
 
 def main() -> None:
+    _validate_runtime_mode()
+    run_identity: dict = {}
+    bound_snapshot: dict = {}
+    active_pin: dict = {}
     data_dir = REPO_ROOT / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
     log_dir = REPO_ROOT / "logs"
@@ -355,6 +509,21 @@ def main() -> None:
             "SOP_YOLOX_MODEL",
             str(REPO_ROOT / "models" / "yolo" / "yolox_tiny.onnx"),
         )
+    model_identity = resolve_model_identity(
+        model_key=os.environ.get("SOP_DETECTOR_MODEL_KEY", "yolox_detector"),
+        model_path=Path(detector_model_path) if detector_model_path else None,
+        vlm_model=os.environ.get("SOP_VLM_MODEL", ""),
+        repo_root=REPO_ROOT,
+    )
+    if _is_production() and not model_identity.ready:
+        raise RuntimeError(f"生产环境模型未通过哈希校验: {model_identity.reason}")
+    logger.info(
+        "模型身份: ready={} key={} version={} reason={}",
+        model_identity.ready,
+        model_identity.key,
+        model_identity.version or "-",
+        model_identity.reason or "ok",
+    )
     detector = create_detector(
         backend=detector_backend,
         yolox_model_path=detector_model_path,
@@ -367,11 +536,34 @@ def main() -> None:
         lost_buffer=int(os.environ.get("SOP_TRACK_LOST_BUFFER", "30")),
         class_agnostic=os.environ.get("SOP_TRACK_CLASS_AGNOSTIC", "1") == "1",
     )
-    motion_evidence = MotionEvidenceEngine(
-        max_stable_speed=float(os.environ.get("SOP_TRACK_MAX_STABLE_SPEED", "0.04"))
-    )
+    motion_evidence = MotionEvidenceEngine(max_stable_speed=float(os.environ.get("SOP_TRACK_MAX_STABLE_SPEED", "0.04")))
     reference_alignment = ReferenceAlignmentEngine.from_env()
+    reference_alignment.mode = alignment_mode_for_baseline(
+        reference_alignment.mode,
+        load_baseline(os.environ.get("SOP_EVAL_BASELINE_PATH", "")),
+    )
     logger.info("标准视频通用对齐: mode={}", reference_alignment.mode)
+    capture_interlock = CaptureInterlock(
+        max_frame_age_s=float(os.environ.get("SOP_MAX_FRAME_AGE", "1.5")),
+        freeze_seconds=float(os.environ.get("SOP_FRAME_FREEZE_SECONDS", "2.0")),
+    )
+    capture_interlock.set_model_ready(model_identity.ready, model_identity.reason)
+    edge_metrics = EdgeMetrics()
+    metrics_server = None
+    if os.environ.get("SOP_METRICS_ENABLE", "1") == "1":
+        try:
+            metrics_server = start_metrics_server(
+                edge_metrics,
+                host=os.environ.get("SOP_METRICS_HOST", "127.0.0.1"),
+                port=int(os.environ.get("SOP_METRICS_PORT", "9108")),
+            )
+            logger.info(
+                "边缘指标监听 {}:{}",
+                os.environ.get("SOP_METRICS_HOST", "127.0.0.1"),
+                os.environ.get("SOP_METRICS_PORT", "9108"),
+            )
+        except OSError as exc:
+            logger.warning("边缘指标端口未打开: {}", exc)
 
     warmup_frame = np.zeros((640, 640, 3), dtype=np.uint8)
     detector.detect(warmup_frame)
@@ -380,6 +572,16 @@ def main() -> None:
     vlm = _try_init_vlm()
     vlm_worker = _VLMWorker(vlm) if vlm else None
     alerter = _try_init_modbus()
+    quality = build_quality_interlock_from_env()
+    quality.apply(allow_work=False)
+    scanned_code = [""]
+    scanner = None
+    scanner_port = os.environ.get("SOP_SCANNER_PORT", "").strip()
+    if scanner_port:
+        from src.hardware.scanner import BarcodeScanner
+
+        scanner = BarcodeScanner(port=scanner_port, baudrate=int(os.environ.get("SOP_SCANNER_BAUD", "9600")))
+        scanner.start(lambda code: scanned_code.__setitem__(0, code.strip()))
 
     from src.comm.mjpeg_server import MJPEGServer
 
@@ -399,8 +601,6 @@ def main() -> None:
         allow_origin=os.environ.get("SOP_MJPEG_ALLOW_ORIGIN", ""),
     )
     mjpeg.start()
-
-    import uuid
 
     mqtt_uid = uuid.uuid4().hex[:8]
     mqtt_client = MQTTClient(broker=mqtt_broker, port=mqtt_port, client_id=f"edge-{station_id}-{mqtt_uid}")
@@ -455,6 +655,7 @@ def main() -> None:
         return overlay
 
     def send_detection(payload: dict) -> None:
+        payload = _bind_event_identity(payload, run_identity)
         topic = f"{mqtt_prefix}/{station_id}/detection"
         if mqtt_client:
             mqtt_client.publish(topic, payload)
@@ -462,13 +663,17 @@ def main() -> None:
         logger.info("[检测] {}", json.dumps(log_payload, ensure_ascii=False)[:200])
 
     def send_status(payload: dict) -> None:
+        payload = _bind_event_identity(payload, run_identity)
         topic = f"{mqtt_prefix}/{station_id}/status"
+        payload.setdefault("metrics", edge_metrics.snapshot())
+        payload.setdefault("quality_interlock", quality.last_state)
         if mqtt_client:
             mqtt_client.publish(topic, payload)
         log_payload = {k: v for k, v in payload.items() if k != "snapshot"}
         logger.info("[状态] {}", json.dumps(log_payload, ensure_ascii=False)[:200])
 
     def send_alert(payload: dict) -> None:
+        payload = _bind_event_identity(payload, run_identity)
         topic = f"{mqtt_prefix}/{station_id}/alert/raise"
         if mqtt_client:
             mqtt_client.publish(topic, payload)
@@ -476,15 +681,45 @@ def main() -> None:
 
     def send_step_event(payload: dict) -> None:
         """发布步骤记录到服务端可消费的 step/complete 主题（数据闭环）。"""
+        payload = _bind_event_identity(payload, run_identity)
+        if not payload.get("run_id") or payload["demo"]:
+            logger.info("[演示/未绑定] 步骤事件仅本地记录，不发送真实工单结果")
+            return
         topic = f"{mqtt_prefix}/{station_id}/step/complete"
         payload.setdefault("station_id", station_id)
         # 每次业务事件只生成一次 ID；补传复用同一 payload，服务端据此去重。
         payload.setdefault("event_id", f"{station_id}-{uuid.uuid4().hex}")
+        payload.setdefault("model_identity", model_identity.as_dict())
         sync.enqueue(
             Priority.P0,
-            {"type": "step_event", "topic": topic, "payload": dict(payload)},
+            {
+                "type": "step_event",
+                "topic": topic,
+                "payload": dict(payload),
+                "require_ack": True,
+                "event_id": payload["event_id"],
+            },
         )
         logger.info("[步骤] {}", json.dumps(payload, ensure_ascii=False)[:200])
+
+    def send_evidence(kind: str, payload: dict) -> None:
+        """物料和完工证据走同一可靠队列，入库前不删除。"""
+        payload = _bind_event_identity(payload, run_identity)
+        if not payload.get("run_id") or payload.get("demo"):
+            return
+        payload.setdefault("event_id", f"{station_id}-{uuid.uuid4().hex}")
+        payload.setdefault("model_identity", model_identity.as_dict())
+        topic = f"{mqtt_prefix}/{station_id}/{kind}"
+        sync.enqueue(
+            Priority.P0,
+            {
+                "type": "step_event",
+                "topic": topic,
+                "payload": dict(payload),
+                "require_ack": True,
+                "event_id": payload["event_id"],
+            },
+        )
 
     minio_uploader = _try_init_minio()
     local_db = SQLiteStore(str(data_dir / "edge_local.db"))
@@ -505,23 +740,26 @@ def main() -> None:
             return
         if payload.get("type") == "video":
             local_path = payload.get("local_path", "")
-            if not minio_uploader:
-                logger.warning("MinIO 未就绪，录像保留本地待补传: {}", local_path)
+            identity = payload.get("run_identity")
+            if not isinstance(identity, dict) or not identity.get("run_id") or identity.get("demo"):
+                logger.warning("录像缺少录制时执行身份，拒绝按 SN 猜测回填: {}", local_path)
                 return
+            if not minio_uploader:
+                raise ConnectionError("MinIO 未就绪，保留录像补传任务")
             if not local_path or not Path(local_path).exists():
                 logger.warning("录像文件不存在，跳过上传: {}", local_path)
                 return
+            if not mqtt_client:
+                raise ConnectionError("MQTT 未就绪，保留录像回填任务")
             video_url = minio_uploader.upload_file(local_path)
-            parsed = _parse_clip_name(local_path)
-            if parsed and mqtt_client:
-                sn, step_index, event_type = parsed
+            if mqtt_client:
                 sent = mqtt_client.publish(
                     f"{mqtt_prefix}/{station_id}/step/video",
                     {
                         "station_id": station_id,
-                        "work_order_sn": sn,
-                        "step_index": step_index,
-                        "event_type": event_type,
+                        **identity,
+                        "step_index": payload["step_index"],
+                        "event_type": payload["event_type"],
                         "video_url": video_url,
                     },
                     qos=1,
@@ -539,16 +777,41 @@ def main() -> None:
         dead_letter_jsonl=data_dir / "sync_dead_letter.jsonl",
     )
     sync.start_worker()
+    if mqtt_client:
+        mqtt_client.subscribe(
+            f"{mqtt_prefix}/{station_id}/step/ack",
+            lambda payload: _handle_step_ack(sync, payload),
+        )
+
+    clip_contexts: dict[str, dict] = {}
+
+    def _queue_saved_clip(path: str) -> None:
+        context = clip_contexts.pop(path, None)
+        if context is None:
+            logger.warning("录像缺少绑定上下文，仅保留本地: {}", path)
+            return
+        sync.enqueue(Priority.P3, {"type": "video", "local_path": path, **context})
 
     recorder = VideoRecorder(
         output_dir=str(data_dir / "clips"),
-        on_clip_saved=lambda p: sync.enqueue(Priority.P3, {"type": "video", "local_path": p}),
+        on_clip_saved=_queue_saved_clip,
     )
+
+    def _record_event_clip(event_type: str, step_index: int) -> None:
+        # 录制期间工单可能结束，必须在触发时冻结身份，不能在保存回调读取当前工单。
+        clip_sn = str(run_identity.get("run_id") or fsm.work_order_sn or "unbound")
+        path = recorder.trigger_save(event_type, clip_sn, step_index)
+        clip_contexts.clear()  # recorder 同时只保存一段后续片段。
+        clip_contexts[path] = {
+            "run_identity": dict(run_identity),
+            "step_index": step_index,
+            "event_type": event_type,
+        }
 
     global_detect = os.environ.get("SOP_GLOBAL_DETECT", "0") == "1"
     timeout_stops_line = os.environ.get("SOP_TIMEOUT_STOPS_LINE", "0") == "1"
     fsm = SOPStateMachine(
-        _load_sop_template(),
+        {"name": "等待已绑定工单", "steps": []},
         debounce_seconds=float(os.environ.get("SOP_DEBOUNCE_SEC", "1.0")),
         ng_tolerance=int(os.environ.get("SOP_NG_TOLERANCE", "5")),
         global_detect=global_detect,
@@ -609,7 +872,8 @@ def main() -> None:
 
     # 外部线程只投递命令；状态机、模板和声光器统一由视觉主线程修改。
     _command_queue: Queue = Queue(maxsize=16)
-    _last_polled_sn: list[str] = [""]  # 用列表包装以便闭包内修改
+    _last_polled_run: list[str] = [""]
+    _started_runs: set[str] = set()
 
     def _enqueue_command(command: dict) -> bool:
         try:
@@ -639,22 +903,19 @@ def main() -> None:
                 )
                 if resp.status_code == 200:
                     wo = resp.json().get("workorder")
-                    if wo and wo.get("sn") and wo["sn"] != _last_polled_sn[0]:
-                        tpl_id = wo.get("sop_template_id")
-                        if tpl_id:
-                            tpl = _load_sop_template(template_id=tpl_id)
-                            logger.info("轮询发现工单 sn={}，已获取模板 ID={}", wo["sn"], tpl_id)
+                    if wo and wo.get("run_id") != _last_polled_run[0]:
+                        identity, _ = _validate_run_command(wo, station_id)
                         if _enqueue_command(
                             {
+                                **wo,
                                 "command": "start_workorder",
-                                "work_order_sn": wo["sn"],
-                                "template": tpl if tpl_id else None,
+                                "work_order_sn": identity["work_order_sn"],
                                 "source": "poll",
                             }
                         ):
-                            _last_polled_sn[0] = wo["sn"]
+                            _last_polled_run[0] = identity["run_id"]
             except Exception as _e:
-                logger.debug("轮询工单失败: {}", _e)
+                logger.warning("轮询工单失败或执行身份无效: {}", _e)
 
     threading.Thread(target=_poll_workorder_worker, daemon=True, name="workorder-poll").start()
     logger.info("工单轮询线程已启动（间隔 5s，工位={}）", station_id)
@@ -678,25 +939,22 @@ def main() -> None:
             return
         cmd = payload.get("command", "")
         if cmd == "start_workorder":
-            sn = payload.get("work_order_sn", "")
-            if not sn:
-                logger.warning("start_workorder 指令缺少 work_order_sn，忽略")
+            try:
+                _validate_run_command(payload, station_id)
+            except (ValueError, TypeError) as exc:
+                logger.error("拒绝启动身份/模板无效的工单: {}", exc)
                 return
-            tpl_id = payload.get("sop_template_id")
-            tpl = None
-            if tpl_id:
-                tpl = _load_sop_template(template_id=tpl_id)
             _enqueue_command(
                 {
+                    **payload,
                     "command": "start_workorder",
-                    "work_order_sn": sn,
-                    "template": tpl,
                     "source": "mqtt",
                 }
             )
         elif cmd == "override":
             _enqueue_command(
                 {
+                    **payload,
                     "command": "override",
                     "reason": payload.get("reason", "MQTT 远程放行"),
                     "operator_id": payload.get("operator_id", "remote"),
@@ -704,7 +962,7 @@ def main() -> None:
                 }
             )
         elif cmd == "reset":
-            _enqueue_command({"command": "reset", "source": "mqtt"})
+            _enqueue_command({**payload, "command": "reset", "source": "mqtt"})
 
     if mqtt_client:
         cmd_topic = f"{mqtt_prefix}/{station_id}/command"
@@ -718,10 +976,93 @@ def main() -> None:
     # 节拍超时默认不停线（SOP_TIMEOUT_STOPS_LINE=1 才卡节拍）。
     # 仅演示/测试模式（SOP_AUTO_START=1 或显式 SOP_AUTO_RECOVER=1）才对 NG 自动恢复。
     auto_recover = auto_start or os.environ.get("SOP_AUTO_RECOVER", "0") == "1"
+
+    material_reported = False
+    completion_reported = False
+    material_window = MaterialWindow()
+
+    def _drop_bound_context() -> None:
+        nonlocal material_reported, completion_reported
+        quality.apply(allow_work=False)
+        run_identity.clear()
+        bound_snapshot.clear()
+        active_pin.clear()
+        material_reported = False
+        completion_reported = False
+        material_window.reset()
+
+    def _completion_inspection(current_frame) -> dict | None:
+        policy = bound_snapshot.get("release_policy")
+        if not isinstance(policy, dict) or policy.get("completion_check_required") is not True:
+            return None
+        refs: list[str] = []
+        names: list[str] = []
+        for step in bound_snapshot.get("steps") or []:
+            if not isinstance(step, dict):
+                continue
+            names.append(str(step.get("name") or "检查项"))
+            url = step.get("reference_frame_url")
+            if isinstance(url, str) and url and not url.startswith(("http://", "https://")):
+                refs.append(url)
+        if not refs or vlm is None:
+            return {"result": "REVIEW", "message": "缺少可用的完工参考或语义复核", "check_items": []}
+        from src.engine.completion_check import VisualInspector
+
+        try:
+            judged = VisualInspector(vlm, detector).inspect(current_frame, refs, names)
+        except Exception as exc:
+            logger.warning("完工视觉检查失败，保持待复核: {}", exc)
+            return {"result": "REVIEW", "message": str(exc), "check_items": []}
+        passed = judged.get("result") == "PASS"
+        return {
+            "result": judged.get("result") or "REVIEW",
+            "message": judged.get("message") or "",
+            "similarity_score": judged.get("similarity_score"),
+            "defects": "" if passed else str(judged.get("message") or "完工外观未通过"),
+            "check_items": [item for item in judged.get("check_items", []) if isinstance(item, dict)],
+        }
+
+    def _perception_decision():
+        decision = capture_interlock.decide()
+        extra: list[str] = []
+        if (
+            active_pin.get("mode") == "active"
+            and (active_pin.get("version") != model_identity.version
+                 or active_pin.get("model_key") != model_identity.key
+                 or active_pin.get("eval_passed") is not True)
+        ):
+            extra.append("model_pin_mismatch")
+        if run_identity.get("review_hold"):
+            extra.append("match_ng_conflict")
+        if quality.last_state == "comm_fail":
+            extra.append("plc_unacked")
+        if extra:
+            decision = decision.with_reasons(tuple(extra))
+        edge_metrics.interlock_locked = 1 if decision.locked else 0
+        edge_metrics.interlock_reasons = list(decision.reasons)
+        return decision
+
+    def _guard_perception(action: dict) -> dict:
+        return block_positive_action(action, _perception_decision())
+
+    def _start_demo(sn: str) -> None:
+        fsm.load_template(_demo_template())
+        fsm.start(sn)
+        _drop_bound_context()
+        run_identity.update(
+            {
+                "work_order_sn": sn,
+                "run_id": str(uuid.uuid4()),
+                "station_code": station_id,
+                "demo": True,
+            }
+        )
+        fsm.run_identity = dict(run_identity)
+        _reset_perception()
+
     if auto_start:
         auto_sn = os.environ.get("SOP_AUTO_START_SN", f"AUTO-{time.strftime('%Y%m%d-%H%M%S')}")
-        fsm.start(auto_sn)
-        _reset_perception()
+        _start_demo(auto_sn)
         logger.info("自动启动工单: {} (SOP_AUTO_START=1)", auto_sn)
     else:
         logger.info("边缘端就绪，等待工单启动指令（MQTT command: start_workorder）")
@@ -729,12 +1070,72 @@ def main() -> None:
     mqtt_min_interval = float(os.environ.get("SOP_MQTT_INTERVAL", "1.0"))
     vlm_idle_max = float(os.environ.get("SOP_VLM_IDLE_MAX", "5.0"))
     last_mqtt_send_time = 0.0
+    last_heartbeat_send_time = 0.0
     last_vlm_submit_time = 0.0
     last_geometry_detect_time = 0.0
     last_reference_align_time = 0.0
     last_frame_timestamp: float | None = None
+    last_interlock_refresh = None
     geometry_interval = max(0.03, float(os.environ.get("SOP_GEOMETRY_INTERVAL", "0.10")))
     reference_interval = max(0.03, float(os.environ.get("SOP_REFERENCE_ALIGNMENT_INTERVAL", "0.10")))
+    _heartbeat_interval = 2.0
+
+    def _refresh_quality_interlock() -> None:
+        """状态变更立即写入，稳态定期回读，不随检测上报节流或空轮询频率反复写入。"""
+        nonlocal last_interlock_refresh
+        now = time.monotonic()
+        decision = _perception_decision()
+        if decision.locked:
+            material_window.reset()
+        age = capture_interlock.frame_age()
+        edge_metrics.frame_age_seconds = age if age is not None else -1.0
+        edge_metrics.sync_queue_depth = sync.pending_depth()
+        allow = not decision.locked and fsm.status in (SOPStatus.RUNNING, SOPStatus.STEP_OK)
+        due = last_interlock_refresh is None or now - last_interlock_refresh >= _heartbeat_interval
+        change = quality.last_state != ("allow" if allow else "hold")
+        if due or (change and quality.last_state != "comm_fail"):
+            quality.apply(allow_work=allow)
+            last_interlock_refresh = now
+            if quality.last_state == "comm_fail":
+                _perception_decision()
+
+    def _maybe_send_health_heartbeat(frame) -> None:
+        """MQTT 心跳与检测节流分离；空闲也上报健康，不复用断流前的图像。"""
+        nonlocal last_heartbeat_send_time
+        now_hb = time.monotonic()
+        if now_hb - last_heartbeat_send_time < _heartbeat_interval:
+            return
+        snapshot_b64 = _encode_snapshot(frame) if frame is not None else ""
+        cur_step = fsm.get_current_step()
+        status_msg = {
+            "type": "sop_status",
+            "station_id": station_id,
+            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "work_order_sn": fsm.work_order_sn or "",
+            "sop_name": getattr(fsm, "template_name", ""),
+            "total_steps": len(fsm.steps),
+            "step_names": [s.name for s in fsm.steps],
+            "current_step_index": fsm.current_step_index,
+            "current_step_name": cur_step.name if cur_step else "",
+            "status": fsm.status.value if hasattr(fsm.status, "value") else str(fsm.status),
+            "event": "heartbeat",
+            "protocols": list(EDGE_PROTOCOLS),
+            "vlm_action": "",
+            "vlm_confidence": 0.0,
+            "vlm_matches": False,
+            "yolo_objects": [],
+            "geometry_evidence": dict(geometry_state),
+            "reference_alignment": dict(reference_state),
+            "snapshot": snapshot_b64,
+        }
+        edge_metrics.inference_ms = vlm_worker.avg_infer_ms if vlm_worker else 0.0
+        status_msg["metrics"] = edge_metrics.snapshot()
+        status_msg["quality_interlock"] = quality.last_state
+        if fsm.global_detect:
+            status_msg["completed_indices"] = sorted(fsm.completed_indices)
+            status_msg["completed_count"] = len(fsm.completed_indices)
+        send_status(status_msg)
+        last_heartbeat_send_time = now_hb
 
     logger.info("═══ 开始实时检测循环 ═══")
     logger.info("  VLM 模式: 推理完成即提交 (空闲超过{}s强制提交), MQTT 最小间隔: {}s", vlm_idle_max, mqtt_min_interval)
@@ -747,18 +1148,47 @@ def main() -> None:
             except Empty:
                 return
             cmd = command.get("command")
+            if cmd in {"override", "reset"} and not _control_matches_run(command, run_identity, station_id):
+                logger.error("拒绝不属于当前执行的控制命令: command={} run={}", cmd, command.get("run_id"))
+                continue
             if cmd == "start_workorder":
                 if fsm.status != SOPStatus.IDLE:
                     logger.warning("当前状态 {} 非 IDLE，拒绝启动工单 {}", fsm.status, command.get("work_order_sn"))
                     continue
-                template = command.get("template")
-                if template:
-                    fsm.load_template(template)
-                sn = str(command.get("work_order_sn", ""))
-                fsm.start(sn)
+                if command.get("run_id") in _started_runs:
+                    logger.warning("拒绝重复启动已消费的 run_id={}", command.get("run_id"))
+                    continue
+                try:
+                    admit_run(
+                        command,
+                        require_scan=os.environ.get("SOP_REQUIRE_SCAN", "0") == "1",
+                        scanned_code=scanned_code[0],
+                    )
+                    snapshot = (
+                        command.get("template_snapshot") if isinstance(command.get("template_snapshot"), dict) else {}
+                    )
+                    require_calibration(snapshot, required=os.environ.get("SOP_REQUIRE_CALIBRATION", "0") == "1")
+                    identity = _start_bound_run(fsm, command, station_id)
+                except (ValueError, TypeError, KeyError) as exc:
+                    logger.error("工单启动被阻止，状态机保持待命: {}", exc)
+                    alerter.alert_error()
+                    continue
+                _drop_bound_context()
+                scanned_code[0] = ""
+                run_identity.update(identity)
+                if isinstance(command.get("template_snapshot"), dict):
+                    bound_snapshot.update(copy.deepcopy(command["template_snapshot"]))
+                pin = bound_snapshot.get("model_pin") if isinstance(bound_snapshot.get("model_pin"), dict) else {}
+                active_pin.update(pin)
+                _started_runs.add(identity["run_id"])
                 _reset_perception()
                 alerter.alert_warning()
-                logger.info("工单已启动: {} (source={})", sn, command.get("source", "unknown"))
+                logger.info(
+                    "工单已启动: {} run={} (source={})",
+                    identity["work_order_sn"],
+                    identity["run_id"],
+                    command.get("source", "unknown"),
+                )
             elif cmd == "override":
                 result = fsm.override(
                     operator_badge=str(command.get("operator_id", "remote")),
@@ -790,13 +1220,18 @@ def main() -> None:
                         )
                     _reset_perception()
                     if result.get("event") == "complete":
-                        alerter.alert_ok()
+                        quality.apply(allow_work=False)
+                        alerter.alert_warning()
+                        logger.info("作业结束（含人工放行），等待服务端质量门禁判定")
                         fsm.reset()
+                        _drop_bound_context()
                     else:
                         alerter.alert_warning()
                 logger.info("处理 override: {}", result)
             elif cmd == "reset":
+                quality.apply(allow_work=False)
                 fsm.reset()
+                _drop_bound_context()
                 _reset_perception()
                 alerter.alert_idle()
                 logger.info("处理 reset: 状态机已重置")
@@ -809,6 +1244,7 @@ def main() -> None:
                 tidx = int(timeout_evt.get("step_index", fsm.current_step_index))
                 tstep = fsm.steps[tidx] if tidx < len(fsm.steps) else None
                 if timeout_evt.get("stop"):
+                    quality.apply(allow_work=False)
                     logger.warning("SOP 步骤超时停线: {}", timeout_evt)
                     local_db.save_step_record(
                         fsm.work_order_sn or "",
@@ -838,7 +1274,7 @@ def main() -> None:
                             "step_index": fsm.current_step_index,
                         }
                     )
-                    if auto_recover:
+                    if auto_recover and run_identity.get("demo"):
                         fsm.status = SOPStatus.RUNNING
                         fsm.restart_step_timer()
                         logger.info("自动恢复: TIMEOUT → RUNNING（演示/测试模式）")
@@ -856,12 +1292,21 @@ def main() -> None:
                     )
 
             item = stream.get_frame(after_timestamp=last_frame_timestamp)
+            capture_interlock.set_stream_open(stream.connected)
+            frame = None
+            if item is not None:
+                frame, ts = item
+                last_frame_timestamp = float(ts)
+                capture_interlock.observe_frame(frame, float(ts))
+
+            # 联锁每轮独立刷新：无新帧但未过期且未掉线时不得反复误停；断流/冻结/过期立即保持。
+            _refresh_quality_interlock()
+            _maybe_send_health_heartbeat(frame if fsm.status != SOPStatus.IDLE else None)
+
             if item is None:
-                time.sleep(0.002)
+                time.sleep(0.02)
                 continue
 
-            frame, ts = item
-            last_frame_timestamp = float(ts)
             _last_dets: list = []
             result = {}
             vlm_sampler.offer(frame, ts)
@@ -871,39 +1316,7 @@ def main() -> None:
                 recorder.feed(frame, ts)
                 continue
 
-            # 定期发送状态心跳（即使在 TIMEOUT/STEP_NG/无运动时），确保前端始终可感知
-            _heartbeat_interval = 2.0
-            now_hb = time.monotonic()
-            if now_hb - last_mqtt_send_time >= _heartbeat_interval:
-                snapshot_b64 = _encode_snapshot(frame)
-                cur_step = fsm.get_current_step()
-                status_msg = {
-                    "type": "sop_status",
-                    "station_id": station_id,
-                    "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-                    "work_order_sn": fsm.work_order_sn or "",
-                    "sop_name": getattr(fsm, "template_name", ""),
-                    "total_steps": len(fsm.steps),
-                    "step_names": [s.name for s in fsm.steps],
-                    "current_step_index": fsm.current_step_index,
-                    "current_step_name": cur_step.name if cur_step else "",
-                    "status": fsm.status.value if hasattr(fsm.status, "value") else str(fsm.status),
-                    "event": "heartbeat",
-                    "vlm_action": "",
-                    "vlm_confidence": 0.0,
-                    "vlm_matches": False,
-                    "yolo_objects": [],
-                    "geometry_evidence": dict(geometry_state),
-                    "reference_alignment": dict(reference_state),
-                    "snapshot": snapshot_b64,
-                }
-                if fsm.global_detect:
-                    status_msg["completed_indices"] = sorted(fsm.completed_indices)
-                    status_msg["completed_count"] = len(fsm.completed_indices)
-                send_status(status_msg)
-                last_mqtt_send_time = now_hb
-
-            if fsm.status == SOPStatus.TIMEOUT and auto_recover:
+            if fsm.status == SOPStatus.TIMEOUT and auto_recover and run_identity.get("demo"):
                 fsm.status = SOPStatus.RUNNING
                 fsm.restart_step_timer()
                 logger.info("步骤超时自动恢复: TIMEOUT → RUNNING（演示/测试模式）")
@@ -916,30 +1329,43 @@ def main() -> None:
                 action = vlm_worker.poll_result()
                 if action is not None:
                     request_meta = action.pop("_request_meta", {})
-                    if not _is_current_vlm_result(
+                    if not _accept_online_vlm_result(
                         request_meta,
                         work_order_sn=fsm.work_order_sn,
                         step_index=fsm.current_step_index,
                         perception_generation=perception_generation,
+                        run_id=str(run_identity.get("run_id") or ""),
+                        interlock=capture_interlock,
                     ):
                         logger.warning(
-                            "丢弃过期 VLM 结果: request={}, current_sn={}, current_step={}, generation={}",
+                            "丢弃过期或源帧不可用的 VLM 结果: request={}, current_sn={}, current_step={}, generation={}",
                             request_meta,
                             fsm.work_order_sn,
                             fsm.current_step_index,
                             perception_generation,
                         )
                         action = None
+                        capture_interlock.note_stale_result()
+                        edge_metrics.stale_results_dropped = capture_interlock.dropped_stale_results
                 if action is not None:
                     action["_step_elapsed_seconds"] = request_meta.get("step_elapsed_seconds")
                     infer_ms = action.pop("_infer_ms", 0)
+                    edge_metrics.inference_ms = float(infer_ms or 0)
+                    # 明确的正负冲突需留下可追溯的复核记录，后续帧不得自行消除。
+                    if action.get("review_reason") == "match_ng_conflict" and not run_identity.get("review_hold"):
+                        run_identity["review_hold"] = True
+                        quality.apply(allow_work=False)
+                        alerter.alert_warning()
+                        send_step_event({
+                            "event": "step_review", "result": "REVIEW",
+                            "step_index": fsm.current_step_index,
+                            "reason": "match_ng_conflict", "confidence": action.get("confidence", 0.0),
+                        })
                     if not fsm.global_detect:
                         action = _make_vlm_advisory_for_geometry(action, fsm.get_current_step())
                     vlm_action_text = action.get("action", "")
                     vlm_confidence = float(action.get("confidence", 0))
-                    vlm_matches = bool(
-                        action.get("vlm_matches_expected", action.get("matches_expected", False))
-                    )
+                    vlm_matches = bool(action.get("vlm_matches_expected", action.get("matches_expected", False)))
                     logger.info(
                         "VLM 动作识别: {} (conf={:.2f}, {}ms, avg {}ms)",
                         vlm_action_text,
@@ -948,9 +1374,9 @@ def main() -> None:
                         round(vlm_worker.avg_infer_ms),
                     )
                     if fsm.global_detect:
-                        result = fsm.process_global_action(action)
+                        result = fsm.process_global_action(_guard_perception(action))
                     else:
-                        result = fsm.process_action(action)
+                        result = fsm.process_action(_guard_perception(action))
 
                     cur_step = fsm.get_current_step()
                     snapshot_b64 = _encode_snapshot(frame)
@@ -1046,6 +1472,7 @@ def main() -> None:
                         "work_order_sn": fsm.work_order_sn or "",
                         "step_index": fsm.current_step_index,
                         "perception_generation": perception_generation,
+                        "run_id": run_identity.get("run_id", ""),
                         "frame_timestamp": float(ts),
                         "step_elapsed_seconds": fsm.step_elapsed_seconds(),
                     },
@@ -1085,8 +1512,8 @@ def main() -> None:
                 reference_state["mode"] = reference_alignment.mode
                 if reference_alignment.active and reference_evidence.verified:
                     result = fsm.process_action(
-                        reference_evidence.as_action_result(
-                            step_elapsed_seconds=fsm.step_elapsed_seconds()
+                        _guard_perception(
+                            reference_evidence.as_action_result(step_elapsed_seconds=fsm.step_elapsed_seconds())
                         )
                     )
                     logger.info(
@@ -1116,6 +1543,15 @@ def main() -> None:
 
             det_dicts = [dataclasses.asdict(d) for d in dets] if isinstance(dets, list) else []
             _last_dets = det_dicts
+            if not material_reported and fsm.status in (SOPStatus.RUNNING, SOPStatus.STEP_OK):
+                if _perception_decision().locked:
+                    material_window.reset()
+                else:
+                    names = [str(item.get("class_name") or item.get("label") or "") for item in det_dicts]
+                    evidence = material_window.observe(bound_snapshot.get("release_policy"), names)
+                    if evidence is not None:
+                        send_evidence("material/check", evidence)
+                        material_reported = True
             mjpeg.update_frame(_draw_detections(frame, det_dicts))
             det_classes = [d.get("class_name", d.get("label", "")) for d in det_dicts] if det_dicts else []
 
@@ -1140,9 +1576,7 @@ def main() -> None:
                     track_id=evidence.track_id,
                 )
                 geometry_result = fsm.process_action(
-                    evidence.as_action_result(
-                        step_elapsed_seconds=fsm.step_elapsed_seconds()
-                    )
+                    _guard_perception(evidence.as_action_result(step_elapsed_seconds=fsm.step_elapsed_seconds()))
                 )
                 if geometry_result.get("event") not in {"observing", "ignored"}:
                     logger.info(
@@ -1201,18 +1635,20 @@ def main() -> None:
                 last_mqtt_send_time = now_mqtt
 
             if result.get("type") == "blocked":
-                if fsm.status in (SOPStatus.STEP_NG, SOPStatus.TIMEOUT) and auto_recover:
+                if fsm.status in (SOPStatus.STEP_NG, SOPStatus.TIMEOUT) and auto_recover and run_identity.get("demo"):
                     fsm.status = SOPStatus.RUNNING
                     fsm.restart_step_timer()
                     logger.info("自动恢复: STEP_NG/TIMEOUT → RUNNING（演示/测试模式）")
                 else:
                     # 防呆核心：NG/超时保持停线状态，红灯常亮，直至人工 reset / override
+                    quality.apply(allow_work=False)
                     alerter.alert_error()
                     logger.debug("状态机已停线（待人工处理）: {}", result.get("reason", ""))
                 recorder.feed(frame, ts)
                 continue
 
             if result.get("event") == "step_ng":
+                quality.apply(allow_work=False)
                 cur = fsm.get_current_step()
                 ng_conf = float(result.get("confidence", 0) or 0)
                 local_db.save_step_record(
@@ -1235,7 +1671,7 @@ def main() -> None:
                     }
                 )
                 alerter.alert_error()
-                recorder.trigger_save("STEP_NG", fsm.work_order_sn or "", fsm.current_step_index)
+                _record_event_clip("STEP_NG", fsm.current_step_index)
                 send_alert(
                     {
                         "alert_code": AlertCode.STEP_NG.value,
@@ -1269,12 +1705,12 @@ def main() -> None:
                     )
                     completed_mode = _evidence_mode(fsm.steps[sr.step_index])
                     next_mode = _evidence_mode(fsm.get_current_step())
-                    keep_motion_history = (
-                        completed_mode in {"geometry", "hybrid"}
-                        and next_mode in {"geometry", "hybrid"}
-                    )
+                    keep_motion_history = completed_mode in {"geometry", "hybrid"} and next_mode in {
+                        "geometry",
+                        "hybrid",
+                    }
                 _reset_perception(keep_motion_history=keep_motion_history)
-                alerter.alert_ok()
+                alerter.alert_warning()
             elif result.get("event") == "override_ok":
                 if fsm.results:
                     sr = fsm.results[-1]
@@ -1298,6 +1734,8 @@ def main() -> None:
                         }
                     )
             elif result.get("event") == "complete":
+                # 先撤销加工允许，避免等待耗时的完工视觉检查后才请求保持。
+                quality.apply(allow_work=False)
                 if fsm.results:
                     sr = fsm.results[-1]
                     local_db.save_step_record(
@@ -1319,14 +1757,25 @@ def main() -> None:
                             "event": "complete",
                         }
                     )
-                alerter.alert_ok()
-                logger.info("所有 SOP 步骤完成！")
+                if not completion_reported:
+                    inspected = _completion_inspection(frame)
+                    evidence = completion_payload(
+                        bound_snapshot.get("release_policy")
+                        if isinstance(bound_snapshot.get("release_policy"), dict)
+                        else None,
+                        inspected,
+                    )
+                    if evidence:
+                        send_evidence("completion/check", evidence)
+                    completion_reported = True
+                alerter.alert_warning()
+                logger.info("所有 SOP 步骤已结束，等待服务端质量门禁判定")
                 fsm.reset()
+                _drop_bound_context()
                 _reset_perception()
                 if os.environ.get("SOP_AUTO_START") == "1":
                     new_sn = f"AUTO-{time.strftime('%Y%m%d-%H%M%S')}"
-                    fsm.start(new_sn)
-                    _reset_perception()
+                    _start_demo(new_sn)
                     logger.info("自动开始新工单: {} (SOP_AUTO_START=1)", new_sn)
                 else:
                     logger.info("状态机已重置为 IDLE，等待下一个工单")
@@ -1336,9 +1785,14 @@ def main() -> None:
     except KeyboardInterrupt:
         logger.info("用户中断，正在停止...")
     finally:
+        quality.apply(allow_work=False)
         stream.stop()
         mjpeg.stop()
         alerter.disconnect()
+        if scanner is not None:
+            scanner.stop()
+        if metrics_server is not None:
+            metrics_server.shutdown()
         sync.stop_worker()
         if vlm_worker:
             vlm_worker.stop()

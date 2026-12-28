@@ -8,3 +8,9 @@ scrape_configs:
       - targets: ["server:8000"]
         labels:
           service: "sop-api"
+  - job_name: "sop-edge-forwarded"
+    metrics_path: /metrics/edge
+    static_configs:
+      - targets: ["server:8000"]
+        labels:
+          service: "sop-edge"

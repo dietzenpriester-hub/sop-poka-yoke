@@ -7,6 +7,9 @@ import { parseErrorMsg } from "@/utils/httpError";
 import { formatDateTime } from "@/utils/date";
 
 const clips = ref<VideoClip[]>([]);
+const total = ref(0);
+const failure = ref("");
+let request = 0;
 const loading = ref(false);
 const selectedClip = ref<VideoClip | null>(null);
 const showPlayer = ref(false);
@@ -20,22 +23,29 @@ const filters = ref({
 const pagination = ref({ skip: 0, limit: 20 });
 
 async function loadClips() {
+  const current = ++request;
+  failure.value = "";
   loading.value = true;
   try {
     const params: Record<string, unknown> = { ...pagination.value };
     if (filters.value.sn) params.sn = filters.value.sn;
-    if (filters.value.station_code) params.station_code = filters.value.station_code;
+    if (filters.value.station_code.trim()) params.station_code = filters.value.station_code.trim();
     if (filters.value.event_type) params.event_type = filters.value.event_type;
     if (filters.value.dateRange?.length === 2) {
       params.date_from = filters.value.dateRange[0];
       params.date_to = filters.value.dateRange[1];
     }
     const { data } = await replayApi.listClips(params as Parameters<typeof replayApi.listClips>[0]);
+    if (current !== request) return;
     clips.value = data.items;
+    total.value = data.total;
   } catch (e: unknown) {
-    ElMessage.error(parseErrorMsg(e, "加载视频列表失败"));
+    if (current !== request) return;
+    clips.value = [];
+    total.value = 0;
+    failure.value = parseErrorMsg(e, "加载视频列表失败");
   } finally {
-    loading.value = false;
+    if (current === request) loading.value = false;
   }
 }
 
@@ -81,6 +91,8 @@ onMounted(() => loadClips());
   <div>
     <div class="page-header">
       <h2>视频回放</h2>
+      <router-link to="/completion-check?view=shadow" class="shadow-link">查看眼镜旁路短片 →</router-link>
+      <router-link to="/workflow" class="shadow-link">通用工艺旁路回放 →</router-link>
     </div>
 
     <!-- 搜索筛选 -->
@@ -161,7 +173,8 @@ onMounted(() => loadClips());
       </el-col>
     </el-row>
 
-    <el-empty v-if="!loading && clips.length === 0" description="暂无视频记录" />
+    <el-alert v-if="failure" :title="failure" type="error" :closable="false" />
+    <el-empty v-else-if="!loading && clips.length === 0" description="暂无视频记录" />
 
     <!-- 分页 -->
     <div v-if="clips.length > 0" class="pagination-bar">
@@ -169,9 +182,9 @@ onMounted(() => loadClips());
         上一页
       </el-button>
       <span class="page-info">
-        第 {{ Math.floor(pagination.skip / pagination.limit) + 1 }} 页
+        第 {{ Math.floor(pagination.skip / pagination.limit) + 1 }} 页 · 共 {{ total }} 条
       </span>
-      <el-button :disabled="clips.length < pagination.limit" @click="pagination.skip += pagination.limit; loadClips()">
+      <el-button :disabled="pagination.skip + pagination.limit >= total" @click="pagination.skip += pagination.limit; loadClips()">
         下一页
       </el-button>
     </div>
@@ -190,3 +203,8 @@ onMounted(() => loadClips());
     </el-dialog>
   </div>
 </template>
+
+<style scoped>
+.shadow-link { color: var(--el-color-primary); font-size: 14px; text-underline-offset: 4px; }
+.shadow-link:hover { text-decoration: underline; }
+</style>

@@ -75,6 +75,7 @@ async def create_user(
         display_name=data.display_name,
         role=data.role,
         badge_id=data.badge_id,
+        station_scope=data.station_scope,
         password_hash=_hash_password(data.password),
     )
     db.add(user)

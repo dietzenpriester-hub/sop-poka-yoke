@@ -25,6 +25,7 @@ class ModelSpec:
     min_code_version: str
     minio_bucket: str | None
     minio_key: str | None
+    hash_verified: bool = True
 
 
 def _version_tuple(version_str: str) -> tuple[int, ...]:
@@ -42,7 +43,6 @@ def _version_tuple(version_str: str) -> tuple[int, ...]:
 
 
 class ModelManager:
-
     def __init__(self, repo_root: Path | None = None, models_root: Path | None = None) -> None:
         self.repo_root = repo_root or Path(__file__).resolve().parents[4]
         self.models_root = models_root or (self.repo_root / "models")
@@ -59,10 +59,15 @@ class ModelManager:
         for key, m in models.items():
             storage = m.get("storage") or {}
             self._specs[key] = ModelSpec(
-                key=key, name=m["name"], version=m["version"],
-                relative_path=m["file"], hash_sha256=m["hash_sha256"],
+                key=key,
+                name=m["name"],
+                version=m["version"],
+                relative_path=m["file"],
+                hash_sha256=m["hash_sha256"],
                 min_code_version=m.get("min_code_version", "0.0.0"),
-                minio_bucket=storage.get("minio_bucket"), minio_key=storage.get("minio_key"),
+                minio_bucket=storage.get("minio_bucket"),
+                minio_key=storage.get("minio_key"),
+                hash_verified=bool(m.get("hash_verified", True)),
             )
 
     def get_spec(self, model_key: str) -> ModelSpec:
@@ -84,9 +89,14 @@ class ModelManager:
         return h.hexdigest()
 
     def ensure_local_model(
-        self, model_key: str, *, app_version: str | None = None,
-        minio_endpoint: str | None = None, minio_access_key: str | None = None,
-        minio_secret_key: str | None = None, minio_secure: bool = False,
+        self,
+        model_key: str,
+        *,
+        app_version: str | None = None,
+        minio_endpoint: str | None = None,
+        minio_access_key: str | None = None,
+        minio_secret_key: str | None = None,
+        minio_secure: bool = False,
     ) -> Path:
         self.load_registry()
         spec = self.get_spec(model_key)

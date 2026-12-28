@@ -17,6 +17,8 @@ class AlertCode(StrEnum):
     STEP_CYCLE_WARN = "I003"
     SYSTEM_OFFLINE = "C001"
     GPU_OVERHEAT = "C002"
+    CAPTURE_INTERLOCK = "C003"
+    QUALITY_HOLD = "C004"
 
     @property
     def description(self) -> str:
@@ -43,6 +45,8 @@ _DESCRIPTIONS: dict[AlertCode, str] = {
     AlertCode.STEP_CYCLE_WARN: "步骤节拍超过建议时长",
     AlertCode.SYSTEM_OFFLINE: "系统离线",
     AlertCode.GPU_OVERHEAT: "GPU 温度过高",
+    AlertCode.CAPTURE_INTERLOCK: "采集或模型闭锁，停止自动放行",
+    AlertCode.QUALITY_HOLD: "质量保持，未收到执行回执",
 }
 
 # 向后兼容
@@ -51,7 +55,9 @@ ALERT_DESCRIPTIONS = _DESCRIPTIONS
 UNKNOWN_ALERT_CODE = "UNKNOWN"
 
 # 历史遗留写法 → 规范代码。边缘端早期直接发送枚举名，数据库中已有这类存量数据。
-_LEGACY_ALIASES: dict[str, AlertCode] = {name: member for name, member in AlertCode.__members__.items()}
+_LEGACY_ALIASES: dict[str, AlertCode] = {
+    name: member for name, member in AlertCode.__members__.items()
+}
 
 
 def normalize_alert_code(raw: object) -> str:

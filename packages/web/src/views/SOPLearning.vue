@@ -537,6 +537,7 @@ function analysisDetailEntries(task: LearningTask): { key: string; value: string
     <section v-show="section === 'draft'">
     <p class="page-desc">
       根据视频整理候选步骤，人工确认后只生成未启用草稿。动作描述不能代替产品检测。
+      已覆盖能力可到 <router-link to="/workflow">通用工艺工作台</router-link> 绑定工位并旁路验证。
     </p>
 
     <el-card class="section-card" shadow="never">

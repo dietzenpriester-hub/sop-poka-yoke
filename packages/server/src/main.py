@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from loguru import logger
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, PlainTextResponse
 
 from src.api.router import api_router
 from src.core.config import settings
@@ -26,6 +26,7 @@ async def lifespan(app: FastAPI):
     stop_mqtt_consumer()
     try:
         from src.api.learning import _service as learning_svc
+
         if learning_svc._pipeline is not None:
             await learning_svc._pipeline.vlm_service.close()
             logger.info("VLM 服务已关闭")
@@ -54,6 +55,7 @@ app.include_router(api_router, prefix="/api")
 
 try:
     from prometheus_fastapi_instrumentator import Instrumentator
+
     Instrumentator(
         should_group_status_codes=True,
         excluded_handlers=["/health", "/metrics"],
@@ -75,6 +77,13 @@ async def integrity_error_handler(request: Request, exc: IntegrityError):
         status_code=409,
         content={"detail": "数据完整性冲突（关联数据或唯一约束）"},
     )
+
+
+@app.get("/metrics/edge", include_in_schema=False)
+async def edge_metrics():
+    from src.services.edge_metrics import render_prometheus
+
+    return PlainTextResponse(render_prometheus(), media_type="text/plain; version=0.0.4")
 
 
 @app.get("/health")

@@ -12,6 +12,7 @@
 import base64
 import binascii
 import json
+import math
 import re
 
 import cv2
@@ -475,17 +476,50 @@ class VLMClient:
     @classmethod
     def _validate_action_result(cls, data: dict) -> dict:
         action = str(data.get("action", "unknown")).strip()
-        confidence = min(1.0, max(0.0, float(data.get("confidence", 0.0))))
+        raw = data.get("confidence", 0.0)
+        invalid = (
+            type(raw) not in (int, float) or not 0 <= raw <= 1 or not math.isfinite(raw)
+            or any(type(data[k]) is not bool for k in
+                   ("matches_expected", "idle", "ng_violation", "needs_human_review") if k in data)
+            or ("matched_step" in data and type(data["matched_step"]) is not int)
+        )
+        if invalid:
+            return {"action": action, "confidence": 0.0, "matches_expected": False,
+                    "needs_human_review": True, "idle": True, "review_reason": "invalid_result"}
+        confidence = float(raw)
         if action in cls._INVALID_ACTIONS:
             confidence = 0.0
 
         if "matched_step" in data:
             matched_step = int(data.get("matched_step", -1))
+            needs_human_review = bool(data.get("needs_human_review", False))
+            ng_violation = bool(data.get("ng_violation", False))
+            idle = bool(data.get("idle", False))
+            matches = matched_step >= 0 and not idle and data.get("matches_expected", True) is True
+            # 全局模式同样不能在匹配与 NG 冲突时直接记通过。
+            if matches and ng_violation:
+                return {
+                    "action": action,
+                    "confidence": confidence,
+                    "matched_step": -1,
+                    "matches_expected": False,
+                    "idle": False,
+                    "ng_violation": True,
+                    "needs_human_review": True,
+                    "review_reason": "match_ng_conflict",
+                    "details": str(data.get("details", "")),
+                }
+            if needs_human_review:
+                matches = False
+                matched_step = -1
             return {
                 "action": action,
                 "confidence": confidence,
                 "matched_step": matched_step,
-                "matches_expected": matched_step >= 0,
+                "matches_expected": matches,
+                "idle": idle,
+                "ng_violation": ng_violation,
+                "needs_human_review": needs_human_review,
                 "details": str(data.get("details", "")),
             }
 
@@ -500,8 +534,11 @@ class VLMClient:
         if matches:
             idle = False
         ng_violation = bool(data.get("ng_violation", False))
-        if matches:
-            ng_violation = False
+        # 匹配与 NG 冲突时保留双方证据，交由待复核，不得清掉 NG 后按合格累计。
+        match_ng_conflict = matches and ng_violation
+        if match_ng_conflict:
+            matches = False
+            idle = False
         violation_type = str(data.get("violation_type") or "none").strip().lower()
         allowed_violation_types = {
             "none",
@@ -518,7 +555,7 @@ class VLMClient:
             violation_type = "none"
         raw_state = data.get("object_state")
         object_state = raw_state if isinstance(raw_state, dict) else {}
-        return {
+        result = {
             "action": action,
             "observation": str(data.get("observation", "")).strip(),
             "confidence": confidence,
@@ -534,6 +571,11 @@ class VLMClient:
             },
             "details": str(data.get("details", "")),
         }
+        if match_ng_conflict or bool(data.get("needs_human_review", False)):
+            result["needs_human_review"] = True
+            if match_ng_conflict:
+                result["review_reason"] = "match_ng_conflict"
+        return result
 
 
 def _optional_bool(value: object) -> bool | None:

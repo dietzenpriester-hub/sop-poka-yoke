@@ -1,0 +1,24 @@
+{
+  "schema_version": "workflow.v1",
+  "mode": "offline_shadow",
+  "process": {
+    "id": "demo_pack",
+    "revision": "demo-1",
+    "steps": [
+      {"step_id": "load_a", "capability": "place", "version": 1, "part_no": "A", "slot_id": "S1", "required_qty": 1, "depends_on": []},
+      {"step_id": "load_b", "capability": "place", "version": 1, "part_no": "B", "slot_id": "S2", "required_qty": 1, "depends_on": []},
+      {"step_id": "before_close", "capability": "inspect", "version": 1, "depends_on": ["load_a", "load_b"], "require_current_slots": ["S1", "S2"]}
+    ],
+    "materials": [
+      {"part_no": "A", "allowed_slots": ["S1"]},
+      {"part_no": "B", "allowed_slots": ["S2"]}
+    ],
+    "controlled_slots": ["S1", "S2"],
+    "forbid_extra_parts": true,
+    "invalidate_dependents_on_removal": true
+  },
+  "station_profiles": [
+    {"station_code": "DEMO-A", "source": "sim-a", "slots": {"S1": [0.1, 0.3, 0.4, 0.8], "S2": [0.6, 0.3, 0.9, 0.8]}},
+    {"station_code": "DEMO-B", "source": "sim-b", "slots": {"S1": [0.6, 0.3, 0.9, 0.8], "S2": [0.1, 0.3, 0.4, 0.8]}}
+  ]
+}

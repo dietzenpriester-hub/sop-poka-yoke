@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sop-poka-yoke.local/schemas/workflow_event.v1.schema.json",
+  "title": "WorkflowObservationEventV1",
+  "type": "object",
+  "required": [
+    "event_id",
+    "source_id",
+    "sequence",
+    "captured_at",
+    "received_at",
+    "kind",
+    "evidence_id",
+    "run_id",
+    "attempt_id",
+    "station_code"
+  ],
+  "properties": {
+    "event_id": { "type": "string", "minLength": 1 },
+    "source_id": { "type": "string", "minLength": 1 },
+    "sequence": { "type": "integer", "minimum": 1 },
+    "captured_at": { "type": "number" },
+    "received_at": { "type": "number" },
+    "kind": {
+      "enum": ["observe", "checkpoint", "scan", "device_result", "stream_gap", "restart", "end"]
+    },
+    "evidence_id": { "type": "string", "minLength": 1 },
+    "run_id": { "type": "string", "minLength": 1 },
+    "attempt_id": { "type": "string", "minLength": 1 },
+    "station_code": { "type": "string", "minLength": 1 },
+    "workorder_id": { "type": ["integer", "string"] },
+    "work_order_sn": { "type": "string" },
+    "clock_trusted": { "type": "boolean" },
+    "instances": { "type": "array" },
+    "checkpoint_id": { "type": "string" },
+    "continuity_proven": { "type": "boolean" }
+  }
+}

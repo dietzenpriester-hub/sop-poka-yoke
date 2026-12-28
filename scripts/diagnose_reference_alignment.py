@@ -38,9 +38,20 @@ visual_fingerprint = _load_module("dx_visual_fingerprint", "packages/server/src/
 reference_alignment = _load_module("dx_reference_alignment", "packages/edge/src/engine/reference_alignment.py")
 
 
-def replay_verbose(fingerprint: dict, samples: list[tuple[float, np.ndarray]]) -> dict:
-    """回放并记录每个里程碑推进时的门槛取值。"""
-    engine = reference_alignment.ReferenceAlignmentEngine(mode="active")
+def replay_verbose(
+    fingerprint: dict,
+    samples: list[tuple[float, np.ndarray]],
+    *,
+    offline_candidate: str | None = None,
+) -> dict:
+    """回放并记录每个里程碑推进时的门槛取值。
+
+    ``offline_candidate`` 只在离线对照时显式传入；默认 None，走运行时判定。
+    """
+    engine = reference_alignment.ReferenceAlignmentEngine(
+        mode="active",
+        offline_candidate=offline_candidate,
+    )
     step = SimpleNamespace(visual_fingerprint=fingerprint)
 
     thresholds = fingerprint.get("thresholds", {})

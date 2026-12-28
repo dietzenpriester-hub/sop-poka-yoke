@@ -25,7 +25,12 @@ class RTSPStream:
         self.use_gstreamer = use_gstreamer
         self._cap: cv2.VideoCapture | None = None
         self._running = False
+        self._connected = False
         self._thread: threading.Thread | None = None
+
+    @property
+    def connected(self) -> bool:
+        return self._connected
 
     def start(self) -> None:
         self._running = True
@@ -53,7 +58,7 @@ class RTSPStream:
         if any(ord(c) < 32 for c in url):
             raise ValueError("RTSP URL 不得包含控制字符")
         # 防止未转义传入 shell/GStreamer 管道时产生注入；location= 未加引号时下列字符会破坏或篡改管道
-        _unsafe = set(';|&$`!()<>\\')
+        _unsafe = set(";|&$`!()<>\\")
         if any(c in url for c in _unsafe):
             raise ValueError("RTSP URL 包含不允许的字符（可能对 shell 或 GStreamer 管道不安全）")
         if " " in url:
@@ -89,6 +94,7 @@ class RTSPStream:
                     raise ConnectionError(f"无法连接: {self.url}")
 
                 logger.info("视频流已连接: {}", self.url)
+                self._connected = True
                 fps = self._cap.get(cv2.CAP_PROP_FPS) or 25
                 frame_interval = 1.0 / fps
 
@@ -103,6 +109,7 @@ class RTSPStream:
             except Exception as e:
                 logger.error("视频流异常: {}", e)
             finally:
+                self._connected = False
                 if self._cap:
                     self._cap.release()
 

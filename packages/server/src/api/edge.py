@@ -1,7 +1,10 @@
 """边缘端内部接口 — 使用共享密钥认证，供边缘设备拉取配置。"""
 
+import hashlib
+import hmac
+
 from fastapi import APIRouter, Depends, Header, HTTPException
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import settings
@@ -11,8 +14,15 @@ from src.services.sop_service import SOPService
 router = APIRouter()
 
 
+def _secrets_equal(left: str, right: str) -> bool:
+    return hmac.compare_digest(
+        hashlib.sha256(left.encode("utf-8")).digest(),
+        hashlib.sha256(right.encode("utf-8")).digest(),
+    )
+
+
 def _verify_edge_secret(x_edge_secret: str = Header(..., alias="X-Edge-Secret")) -> None:
-    if x_edge_secret != settings.EDGE_SECRET:
+    if not _secrets_equal(x_edge_secret, settings.EDGE_SECRET):
         raise HTTPException(status_code=403, detail="边缘端密钥无效")
 
 
@@ -42,36 +52,36 @@ async def get_active_workorder(
     _: None = Depends(_verify_edge_secret),
 ):
     """返回当前工位进行中的工单，供边缘端轮询启动检测。"""
-    from src.models.station import Station
     from src.models.workorder import WorkOrder
 
-    # 支持三种 Station ID 匹配：edge_device_id、name、str(id)
-    conditions = [Station.edge_device_id == station_id, Station.name == station_id]
-    if station_id.isdigit():
-        conditions.append(Station.id == int(station_id))
-    st_r = await db.execute(
-        select(Station).where(or_(*conditions)).limit(1),
-    )
-    station = st_r.scalar_one_or_none()
-    if not station:
-        return {"workorder": None}
-
     wo_r = await db.execute(
-        select(WorkOrder).where(
-            WorkOrder.station_id == station.id,
+        select(WorkOrder)
+        .where(
+            WorkOrder.station_code == station_id,
             WorkOrder.status == "running",
-        ).order_by(WorkOrder.start_time.desc()).limit(1),
+            WorkOrder.run_id.is_not(None),
+        )
+        .order_by(WorkOrder.start_time.desc())
+        .limit(1),
     )
     wo = wo_r.scalar_one_or_none()
     if not wo:
         return {"workorder": None}
 
-    return {"workorder": {
-        "id": wo.id,
-        "sn": wo.sn,
-        "status": wo.status,
-        "sop_template_id": wo.sop_template_id,
-    }}
+    return {
+        "workorder": {
+            "id": wo.id,
+            "sn": wo.sn,
+            "status": wo.status,
+            "sop_template_id": wo.sop_template_id,
+            "workorder_id": wo.id,
+            "work_order_sn": wo.sn,
+            "run_id": wo.run_id,
+            "station_code": wo.station_code,
+            "template_revision": wo.template_revision,
+            "template_snapshot": wo.template_snapshot,
+        }
+    }
 
 
 @router.get("/sop-templates/{template_id}")
@@ -84,6 +94,8 @@ async def get_sop_template(
     tpl = await SOPService.get_by_id(db, template_id)
     if not tpl:
         raise HTTPException(status_code=404, detail="模板不存在")
+    if not tpl.is_active:
+        raise HTTPException(status_code=409, detail="模板未启用，禁止新开测")
     return {
         "id": tpl.id,
         "name": tpl.name,

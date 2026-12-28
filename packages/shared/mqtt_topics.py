@@ -23,11 +23,16 @@ class MQTTTopics:
         self.HEARTBEAT = f"{base}/{{station_id}}/heartbeat"
         self.SYNC_QUEUE = f"{base}/{{station_id}}/sync/queue"
         self.DETECTION = f"{base}/{{station_id}}/detection"
+        self.STEP_ACK = f"{base}/{{station_id}}/step/ack"
+        self.MATERIAL_CHECK = f"{base}/{{station_id}}/material/check"
+        self.COMPLETION_CHECK = f"{base}/{{station_id}}/completion/check"
 
     @staticmethod
     def validate_station_id(station_id: str) -> str:
         if not _STATION_ID_PATTERN.match(station_id):
-            raise ValueError(f"station_id 含非法字符: {station_id!r} (仅允许 a-zA-Z0-9_-)")
+            raise ValueError(
+                f"station_id 含非法字符: {station_id!r} (仅允许 a-zA-Z0-9_-)"
+            )
         return station_id
 
     def _topic(self, template: str, station_id: str) -> str:
@@ -59,3 +64,12 @@ class MQTTTopics:
 
     def detection(self, station_id: str) -> str:
         return self._topic(self.DETECTION, station_id)
+
+    def step_ack(self, station_id: str) -> str:
+        return self._topic(self.STEP_ACK, station_id)
+
+    def material_check(self, station_id: str) -> str:
+        return self._topic(self.MATERIAL_CHECK, station_id)
+
+    def completion_check(self, station_id: str) -> str:
+        return self._topic(self.COMPLETION_CHECK, station_id)

@@ -41,6 +41,7 @@ interface SopStatus {
   station_id: string;
   timestamp: string;
   work_order_sn: string;
+  run_id?: string;
   sop_name: string;
   total_steps: number;
   step_names: string[];
@@ -72,11 +73,14 @@ const selectedTemplateId = ref<number | null>(null);
 const snapshotSrc = ref("");
 // 边缘端 MJPEG 需要短时票据；票据 5 分钟过期，按 4 分钟提前续签。
 const streamTicket = ref("");
+const streamError = ref(false);
 let streamTicketTimer: number | undefined;
+let streamRetryTimer: number | undefined;
 const streamSrc = computed(() =>
   streamTicket.value ? `/mjpeg/stream?ticket=${encodeURIComponent(streamTicket.value)}` : "",
 );
 const sopStatus = ref<SopStatus | null>(null);
+const latestVlm = ref<{ action: string; confidence: number; matches: boolean; timestamp: string } | null>(null);
 const detectionCount = ref(0);
 const yoloObjects = ref<string[]>([]);
 const eventLog = ref<{ time: string; text: string; type: "info" | "success" | "warning" | "danger" }[]>([]);
@@ -84,6 +88,8 @@ const lastUpdateTime = ref("");
 
 const steps = ref<StepInfo[]>([]);
 let _loadedSopName = "";
+let _displayRunId = "";
+const _retiredRunIds = new Set<string>();
 
 const selectedStation = computed(() => {
   return stations.value.find((s) => (s.edge_device_id || String(s.id)) === selectedStationId.value) || null;
@@ -112,8 +118,37 @@ const canStartMonitoring = computed(() => {
 });
 
 function handleWsMessage(data: unknown) {
-  const msg = data as Record<string, unknown>;
-  if (!msg) return;
+  if (!data || typeof data !== "object") return;
+  const envelope = data as Record<string, unknown>;
+  // 服务端将检测数据包在 payload 内，兼容直接发送的旧消息。
+  const msg = envelope.payload && typeof envelope.payload === "object"
+    ? { ...envelope, ...envelope.payload as Record<string, unknown> }
+    : envelope;
+
+  if (typeof msg.run_id === "string" && _retiredRunIds.has(msg.run_id)) return;
+  if (typeof msg.run_id === "string" && msg.run_id && msg.run_id !== _displayRunId) {
+    // 离线步骤补传不能切换实时画面的执行对象。
+    if (msg.type !== "sop_status" && typeof msg.detect_count !== "number") return;
+    if (_displayRunId) _retiredRunIds.add(_displayRunId);
+    _displayRunId = msg.run_id;
+    steps.value = [];
+    latestVlm.value = null;
+    sopStatus.value = null;
+    snapshotSrc.value = "";
+    yoloObjects.value = [];
+    detectionCount.value = 0;
+    _loadedSopName = "";
+  }
+
+  // 推理结果与状态心跳分别发送；保留最近一次结果，不让空心跳覆盖它。
+  if (typeof msg.vlm_action === "string" && msg.vlm_action) {
+    latestVlm.value = {
+      action: msg.vlm_action,
+      confidence: typeof msg.vlm_confidence === "number" ? msg.vlm_confidence : 0,
+      matches: msg.vlm_matches === true,
+      timestamp: String(msg.timestamp || ""),
+    };
+  }
 
   if (msg.type === "sop_status" || (msg.payload && (msg.payload as Record<string, unknown>).type === "sop_status")) {
     const status = (msg.type === "sop_status" ? msg : msg.payload) as SopStatus;
@@ -174,7 +209,7 @@ function handleWsMessage(data: unknown) {
       }
       addEvent("danger", `步骤 ${status.current_step_index + 1} NG`);
     } else if (status.event === "complete") {
-      addEvent("success", "所有 SOP 步骤已完成");
+      addEvent("warning", "作业步骤已结束，质量结论请查看工单检验状态");
     }
 
     yoloObjects.value = status.yolo_objects || [];
@@ -246,6 +281,7 @@ function workorderLabel(wo: WorkOrderItem) {
 }
 
 function resetMonitorState() {
+  latestVlm.value = null;
   eventLog.value = [];
   steps.value = [];
   sopStatus.value = null;
@@ -296,6 +332,7 @@ async function createAndBindWorkorder(showMessage = true): Promise<WorkOrderItem
 async function refreshStreamTicket() {
   try {
     const { data } = await replayApi.getStreamTicket();
+    if (!monitoring.value) return;
     streamTicket.value = data.ticket;
     const renewAfterMs = Math.max((data.expires_in - 60) * 1000, 30_000);
     window.clearTimeout(streamTicketTimer);
@@ -303,15 +340,36 @@ async function refreshStreamTicket() {
       if (monitoring.value) void refreshStreamTicket();
     }, renewAfterMs);
   } catch (e: unknown) {
+    if (!monitoring.value) return;
     streamTicket.value = "";
     addEvent("warning", parseErrorMsg(e, "获取实时画面票据失败"));
+    handleStreamError();
   }
+}
+
+function handleStreamError() {
+  if (!monitoring.value) return;
+  streamError.value = true;
+  streamTicket.value = "";
+  window.clearTimeout(streamTicketTimer);
+  window.clearTimeout(streamRetryTimer);
+  streamRetryTimer = window.setTimeout(() => {
+    if (monitoring.value) void refreshStreamTicket();
+  }, 3000);
+}
+
+function handleStreamLoaded() {
+  streamError.value = false;
+  window.clearTimeout(streamRetryTimer);
 }
 
 function releaseStreamTicket() {
   window.clearTimeout(streamTicketTimer);
+  window.clearTimeout(streamRetryTimer);
   streamTicketTimer = undefined;
+  streamRetryTimer = undefined;
   streamTicket.value = "";
+  streamError.value = false;
 }
 
 async function startMonitoring() {
@@ -355,6 +413,17 @@ function stopMonitoring() {
   addEvent("info", "停止监控");
 }
 
+const shadowHints = computed(() => {
+  try {
+    const raw = sessionStorage.getItem("workflow-shadow-report");
+    if (!raw) return [] as string[];
+    const report = JSON.parse(raw) as { operator_hints?: string[]; result?: string };
+    return report.operator_hints || [];
+  } catch {
+    return [] as string[];
+  }
+});
+
 const progressPercent = computed(() => {
   if (!sopStatus.value || sopStatus.value.total_steps === 0) return 0;
   return Math.round((sopStatus.value.current_step_index / sopStatus.value.total_steps) * 100);
@@ -364,7 +433,8 @@ const statusColor = computed(() => {
   if (!sopStatus.value) return wsReady.value ? "#909399" : "#f56c6c";
   switch (sopStatus.value.status) {
     case "running": return "#409eff";
-    case "completed": return "#67c23a";
+    case "complete":
+    case "completed": return "#e6a23c";
     case "timeout": return "#e6a23c";
     case "error": return "#f56c6c";
     default: return "#909399";
@@ -375,7 +445,8 @@ const statusText = computed(() => {
   if (!sopStatus.value) return wsReady.value ? "等待 SOP" : "连接中";
   switch (sopStatus.value.status) {
     case "running": return "检测中";
-    case "completed": return "已完成";
+    case "complete":
+    case "completed": return "作业结束，待核对检验状态";
     case "timeout": return "超时";
     case "error": return "异常";
     default: return sopStatus.value.status;
@@ -389,8 +460,8 @@ const sopEmptyDescription = computed(() => {
 });
 
 const confidenceColor = computed(() => {
-  if (!sopStatus.value) return "";
-  const c = sopStatus.value.vlm_confidence;
+  if (!latestVlm.value) return "";
+  const c = latestVlm.value.confidence;
   if (c >= 0.8) return "#67c23a";
   if (c >= 0.5) return "#e6a23c";
   return "#f56c6c";
@@ -433,10 +504,20 @@ onUnmounted(() => {
           size="small"
         >
           <span class="ws-dot" :class="{ online: wsReady }" />
-          {{ wsReady ? "已连接" : "未连接" }}
+          {{ wsReady ? "消息服务已连接" : "消息服务未连接" }}
         </el-tag>
       </div>
     </div>
+
+    <el-alert
+      v-if="shadowHints.length"
+      type="info"
+      :closable="false"
+      show-icon
+      title="通用旁路纠正提示（非正式放行）"
+    >
+      <p v-for="hint in shadowHints" :key="hint">{{ hint }}</p>
+    </el-alert>
 
     <!-- 工位选择与控制 -->
     <el-card class="control-bar" shadow="never">
@@ -548,8 +629,8 @@ onUnmounted(() => {
             <template #header>
               <div class="card-header-row">
                 <span class="card-title">摄像头实时画面</span>
-                <el-tag size="small" :type="monitoring ? 'success' : 'info'">
-                  {{ monitoring ? "实时画面" : "等待画面..." }}
+                <el-tag size="small" :type="streamError ? 'warning' : 'info'">
+                  {{ streamError ? "画面连接失败，正在重试" : "实时取流" }}
                 </el-tag>
               </div>
             </template>
@@ -560,23 +641,26 @@ onUnmounted(() => {
                 class="snapshot-img"
                 style="transform: scaleX(-1)"
                 alt="MJPEG 实时视频"
+                @error="handleStreamError"
+                @load="handleStreamLoaded"
               />
               <div v-else class="video-placeholder">
                 <el-icon :size="48" color="#c0c4cc"><Connection /></el-icon>
-                <p>等待摄像头数据...</p>
+                <p>{{ streamError ? "摄像头画面连接失败，正在自动重试..." : "等待摄像头数据..." }}</p>
               </div>
             </div>
 
             <!-- VLM 识别结果叠加 -->
             <div v-if="sopStatus" class="vlm-overlay">
               <div class="vlm-result-row">
-                <span class="vlm-label">VLM 识别:</span>
-                <span class="vlm-action">{{ sopStatus.vlm_action || "等待推理..." }}</span>
+                <span class="vlm-label">最近一次 VLM 识别:</span>
+                <span class="vlm-action">{{ latestVlm?.action || "等待推理..." }}</span>
+                <small v-if="latestVlm">{{ latestVlm.timestamp }}</small>
               </div>
               <div class="vlm-result-row">
                 <span class="vlm-label">置信度:</span>
                 <el-progress
-                  :percentage="Math.round(sopStatus.vlm_confidence * 100)"
+                  :percentage="Math.round((latestVlm?.confidence || 0) * 100)"
                   :color="confidenceColor"
                   :stroke-width="14"
                   style="flex: 1"
@@ -585,14 +669,14 @@ onUnmounted(() => {
               <div class="vlm-result-row">
                 <span class="vlm-label">匹配:</span>
                 <el-tag
-                  :type="sopStatus.vlm_matches ? 'success' : 'danger'"
+                  :type="!latestVlm ? 'info' : latestVlm.matches ? 'success' : 'danger'"
                   size="small"
                   effect="dark"
                 >
                   <el-icon style="margin-right: 2px">
-                    <component :is="sopStatus.vlm_matches ? Check : Close" />
+                    <component :is="!latestVlm ? Loading : latestVlm.matches ? Check : Close" />
                   </el-icon>
-                  {{ sopStatus.vlm_matches ? "匹配" : "不匹配" }}
+                  {{ !latestVlm ? "等待推理" : latestVlm.matches ? "匹配" : "不匹配" }}
                 </el-tag>
               </div>
             </div>

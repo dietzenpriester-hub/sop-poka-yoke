@@ -2,6 +2,9 @@
 
 该引擎不区分取放、拧紧或贴辅料，只验证实时画面是否按照标准
 视频的开始态 -> 过程序列 -> 结束态单向推进，并校验动作发生区域。
+
+离线对照可以显式传入 ``offline_candidate="segment_start_anchor"``。
+默认不启用，阈值和在线判定路径保持不变。
 """
 
 from __future__ import annotations
@@ -19,6 +22,9 @@ SUPPORTED_FINGERPRINTS = {
     ("1.0", "opencv-grid-hist-motion-v1"),
     ("1.1", "opencv-roi-grid-hist-transition-v2"),
 }
+# 离线候选：每个里程碑改用「对齐该段参考起点的锚点」之后的新鲜运动。
+# 在线默认关闭；只有调用方显式传入 offline_candidate 才启用。
+SEGMENT_START_ANCHOR = "segment_start_anchor"
 GRID_SIZE = 8
 WORKING_MAX_DIM = 256
 
@@ -75,9 +81,13 @@ class ReferenceAlignmentEvidence:
 class ReferenceAlignmentEngine:
     """将实时帧在标准步骤特征序列上做受约束单向对齐。"""
 
-    def __init__(self, mode: str = "shadow") -> None:
+    def __init__(self, mode: str = "shadow", *, offline_candidate: str | None = None) -> None:
         normalized_mode = str(mode or "shadow").strip().lower()
         self.mode = normalized_mode if normalized_mode in {"off", "shadow", "active"} else "shadow"
+        if offline_candidate not in (None, "", SEGMENT_START_ANCHOR):
+            raise ValueError(f"未知的离线对齐候选: {offline_candidate}")
+        # from_env 与在线构造不会传入该参数，运行时路径保持原判定。
+        self.offline_candidate = SEGMENT_START_ANCHOR if offline_candidate == SEGMENT_START_ANCHOR else None
         self.reset()
 
     @classmethod
@@ -105,6 +115,7 @@ class ReferenceAlignmentEngine:
         self._pending_motion_energy = 0.0
         self._transition_location_similarity = 0.0
         self._transition_direction_similarity = 0.0
+        self._segment_anchor_similarity = -1.0
         self._started_at: float | None = None
 
     def update(
@@ -157,6 +168,8 @@ class ReferenceAlignmentEngine:
                 self._start_seen = True
                 self._reference_index = 0
                 self._reset_pending_motion()
+                if self.offline_candidate == SEGMENT_START_ANCHOR:
+                    self._segment_anchor_similarity = start_similarity
                 return self._evidence(
                     "candidate",
                     "start_state_seen",
@@ -177,6 +190,7 @@ class ReferenceAlignmentEngine:
             )
 
         progressed = False
+        reanchored = False
         if is_transition_v2:
             sequence_similarity, progressed = self._advance_transition_milestone(
                 descriptor=descriptor,
@@ -188,6 +202,16 @@ class ReferenceAlignmentEngine:
                 motion_ratio=transition_motion_ratio,
                 motion_floor=transition_motion_floor,
             )
+            if self.offline_candidate == SEGMENT_START_ANCHOR:
+                if progressed:
+                    self._segment_anchor_similarity = sequence_similarity
+                else:
+                    reanchored = self._reanchor_segment_start(
+                        descriptor,
+                        sequence,
+                        start_threshold=start_threshold,
+                        sequence_threshold=sequence_threshold,
+                    )
         else:
             window_end = min(len(sequence), self._reference_index + 3)
             candidate_indices = range(self._reference_index, window_end)
@@ -239,6 +263,8 @@ class ReferenceAlignmentEngine:
 
         if at_end and (not motion_seen or not location_ok):
             reason = "waiting_motion_location"
+        elif reanchored:
+            reason = "segment_start_reanchored"
         elif is_transition_v2 and not progressed and self._reference_index < len(sequence) - 1:
             reason = "waiting_transition_evidence"
         else:
@@ -299,6 +325,32 @@ class ReferenceAlignmentEngine:
             self._reset_pending_motion()
             return similarity, True
         return similarity, False
+
+    def _reanchor_segment_start(
+        self,
+        descriptor: np.ndarray,
+        sequence: list[np.ndarray],
+        *,
+        start_threshold: float,
+        sequence_threshold: float,
+    ) -> bool:
+        """把当前里程碑的锚点移到更接近该段参考起点的帧，并丢弃这帧之前的运动证据。
+
+        门槛使用指纹里原有的开始态 / 序列相似度，不另设更低阈值。
+        只在当前帧比下一里程碑更像本段参考起点、且优于已有锚点时重置。
+        """
+        if not self._start_seen or self._reference_index >= len(sequence) - 1:
+            return False
+        threshold = start_threshold if self._reference_index == 0 else sequence_threshold
+        similarity = _cosine_similarity(descriptor, sequence[self._reference_index])
+        next_similarity = _cosine_similarity(descriptor, sequence[self._reference_index + 1])
+        if similarity < threshold or similarity <= next_similarity:
+            return False
+        if similarity <= self._segment_anchor_similarity + 1e-9:
+            return False
+        self._reset_pending_motion()
+        self._segment_anchor_similarity = float(similarity)
+        return True
 
     def _accumulate_motion(
         self,

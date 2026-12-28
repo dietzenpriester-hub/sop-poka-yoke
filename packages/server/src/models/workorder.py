@@ -10,6 +10,10 @@ class WorkOrder(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     sn = Column(String(100), nullable=False, index=True)
+    run_id = Column(String(36), nullable=True, unique=True)
+    station_code = Column(String(128), nullable=True)
+    template_revision = Column(String(64), nullable=True)
+    template_snapshot = Column(JSON, nullable=True)
     station_id = Column(Integer, ForeignKey("station.id"), nullable=True, index=True)
     sop_template_id = Column(Integer, ForeignKey("sop_template.id"), nullable=True)
     status = Column(String(32), default="running")
@@ -28,6 +32,7 @@ class StepRecord(Base):
     __tablename__ = "step_record"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
+    event_id = Column(String(128), nullable=True, unique=True)
     workorder_id = Column(Integer, ForeignKey("work_order.id"), nullable=False, index=True)
     step_index = Column(Integer, nullable=False)
     step_name = Column(String(200), default="")
@@ -39,3 +44,15 @@ class StepRecord(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
 
     workorder = relationship("WorkOrder", back_populates="step_records")
+
+
+class EdgeEventQuarantine(Base):
+    __tablename__ = "edge_event_quarantine"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    station_code = Column(String(128), nullable=False)
+    event_kind = Column(String(32), nullable=False)
+    event_id = Column(String(128), nullable=True, index=True)
+    reason = Column(String(512), nullable=False)
+    payload = Column(JSON, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())

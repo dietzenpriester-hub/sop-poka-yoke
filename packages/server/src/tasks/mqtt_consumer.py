@@ -34,11 +34,9 @@ def _parse_topic(topic: str) -> tuple[str | None, str | None]:
 
 async def _handle_alert(station_id: str, payload: dict) -> None:
     """将报警持久化到数据库并广播到前端。"""
-    from sqlalchemy import or_, select
-
     from src.core.database import async_session_factory
     from src.models.alert import AlertEvent
-    from src.models.station import Station
+    from src.services.edge_ingest_service import quarantine_event, resolve_run, reassess_disposition
 
     alert_id = None
     persisted = False
@@ -51,36 +49,27 @@ async def _handle_alert(station_id: str, payload: dict) -> None:
         )
     try:
         async with async_session_factory() as session:
+            wo = await resolve_run(session, station_id, payload)
+            if wo is None:
+                await quarantine_event(session, station_id, "alert", payload, "报警缺少或不匹配原运行身份")
+                return
+            severity = payload.get("severity", "WARN")
+            priority = {"CRITICAL": "high", "ERROR": "high", "WARN": "medium", "INFO": "low"}.get(
+                str(severity), "medium"
+            )
             alert = AlertEvent(
+                workorder_id=wo.id,
+                station_id=wo.station_id,
                 station_code=station_id,
                 alert_type=alert_type,
-                severity=payload.get("severity", "WARN"),
+                severity=severity,
+                priority=priority,
                 message=payload.get("message", ""),
                 step_index=payload.get("step_index", 0),
                 video_url=payload.get("video_url", ""),
             )
-            if station_id in _station_cache:
-                cached_sid = _station_cache[station_id]
-                if cached_sid is not None:
-                    alert.station_id = cached_sid
-            else:
-                conditions = [
-                    Station.edge_device_id == station_id,
-                    Station.name == station_id,
-                    Station.edge_device_id == f"edge-{station_id}",
-                ]
-                if station_id.isdigit():
-                    conditions.append(Station.id == int(station_id))
-                st_r = await session.execute(
-                    select(Station).where(or_(*conditions)).limit(1),
-                )
-                station_row = st_r.scalar_one_or_none()
-                if len(_station_cache) >= _STATION_CACHE_MAX:
-                    _station_cache.clear()
-                _station_cache[station_id] = station_row.id if station_row else None
-                if station_row is not None:
-                    alert.station_id = station_row.id
             session.add(alert)
+            await reassess_disposition(session, wo)
             await session.commit()
             await session.refresh(alert)
             alert_id = alert.id
@@ -88,6 +77,7 @@ async def _handle_alert(station_id: str, payload: dict) -> None:
             logger.info("报警已入库: id={} type={} station={}", alert.id, alert.alert_type, station_id)
 
             from src.services import notification_service
+
             notification_service.fire_and_forget_alert(
                 alert_type=alert.alert_type,
                 severity=alert.severity,
@@ -100,20 +90,43 @@ async def _handle_alert(station_id: str, payload: dict) -> None:
         logger.error("报警入库失败: station={} error={}", station_id, e)
 
     if persisted:
-        await broadcast_to_station(station_id, {
-            "type": "alert",
-            "persisted": True,
-            "alert": {
-                "id": alert_id,
-                "alert_type": alert_type,
-                "severity": payload.get("severity", "WARN"),
-                "message": payload.get("message", ""),
-                "step_index": payload.get("step_index", 0),
-                "station_id": station_id,
+        await broadcast_to_station(
+            station_id,
+            {
+                "type": "alert",
+                "persisted": True,
+                "alert": {
+                    "id": alert_id,
+                    "alert_type": alert_type,
+                    "severity": payload.get("severity", "WARN"),
+                    "message": payload.get("message", ""),
+                    "step_index": payload.get("step_index", 0),
+                    "station_id": station_id,
+                },
             },
-        })
+        )
     else:
         logger.warning("报警未入库，跳过 WebSocket 广播: station={}", station_id)
+
+
+def _publish_business_ack(station_id: str, payload: dict, *, received: bool) -> None:
+    """MQTT 发送成功不等于入库。只有提交后才回业务 ACK。"""
+    event_id = payload.get("event_id") if isinstance(payload, dict) else None
+    if not event_id or _mqtt_client is None:
+        return
+    body = json.dumps(
+        {
+            "event_id": event_id,
+            "received": received,
+            "run_id": payload.get("run_id"),
+            "workorder_id": payload.get("workorder_id"),
+        },
+        ensure_ascii=False,
+    )
+    try:
+        _mqtt_client.publish(f"{settings.MQTT_TOPIC_PREFIX}/{station_id}/step/ack", body, qos=1)
+    except Exception as exc:
+        logger.warning("业务 ACK 未发出: station={} event={} error={}", station_id, event_id, exc)
 
 
 async def _handle_step_record(station_id: str, payload: dict) -> None:
@@ -126,6 +139,8 @@ async def _handle_step_record(station_id: str, payload: dict) -> None:
             await ingest_step_record(session, station_id, payload)
     except Exception as e:
         logger.error("步骤记录入库失败: station={} error={}", station_id, e)
+        return
+    _publish_business_ack(station_id, payload, received=True)
 
 
 async def _handle_step_video(station_id: str, payload: dict) -> None:
@@ -140,6 +155,20 @@ async def _handle_step_video(station_id: str, payload: dict) -> None:
         logger.error("视频 URL 回填失败: station={} error={}", station_id, e)
 
 
+async def _handle_evidence(station_id: str, payload: dict, kind: str) -> None:
+    from src.core.database import async_session_factory
+    from src.services.edge_ingest_service import ingest_completion_report, ingest_material_report
+
+    handler = ingest_material_report if kind == "material" else ingest_completion_report
+    try:
+        async with async_session_factory() as session:
+            await handler(session, station_id, payload)
+    except Exception as exc:
+        logger.error("{} 证据入库失败: station={} error={}", kind, station_id, exc)
+        return
+    _publish_business_ack(station_id, payload, received=True)
+
+
 async def _validate_station(station_id: str) -> bool:
     """校验 station_id 是否已注册，未注册则拒绝处理。"""
     if station_id in _station_cache:
@@ -147,6 +176,7 @@ async def _validate_station(station_id: str) -> bool:
     from sqlalchemy import or_, select
     from src.core.database import async_session_factory
     from src.models.station import Station
+
     try:
         async with async_session_factory() as session:
             conditions = [
@@ -176,6 +206,7 @@ async def _resolve_ws_station_ids(station_id: str) -> list[str]:
     from sqlalchemy import or_, select
     from src.core.database import async_session_factory
     from src.models.station import Station
+
     try:
         async with async_session_factory() as session:
             conditions = [
@@ -214,10 +245,18 @@ async def _dispatch_message(station_id: str, event_kind: str, payload: dict) -> 
         return
 
     # 步骤记录入库（数据闭环）：先持久化，再照常转发到 WebSocket
+    if event_kind in {"heartbeat", "status"}:
+        from src.services.edge_metrics import note_edge_status
+
+        note_edge_status(station_id, payload)
     if event_kind == "step/complete":
         await _handle_step_record(station_id, payload)
     elif event_kind == "step/video":
         await _handle_step_video(station_id, payload)
+    elif event_kind == "material/check":
+        await _handle_evidence(station_id, payload, "material")
+    elif event_kind == "completion/check":
+        await _handle_evidence(station_id, payload, "completion")
 
     ws_ids = await _resolve_ws_station_ids(station_id)
     logger.debug("MQTT→WS 转发: station_id={} event={} ws_ids={}", station_id, event_kind, ws_ids)
@@ -248,7 +287,8 @@ def _build_client(loop: asyncio.AbstractEventLoop) -> mqtt.Client:
         if not station_id or not event_kind:
             return
         asyncio.run_coroutine_threadsafe(
-            _dispatch_message(station_id, event_kind, payload), loop,
+            _dispatch_message(station_id, event_kind, payload),
+            loop,
         )
 
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)

@@ -177,9 +177,21 @@ class SOPStateMachine:
         if not current_step:
             return {"event": "error", "message": "无更多步骤"}
 
-        matches = action_result.get("matches_expected", False)
+        matches = action_result.get("matches_expected") is True
         confidence = action_result.get("confidence", 0.0)
         ng_violation = bool(action_result.get("ng_violation", False))
+        needs_human_review = bool(action_result.get("needs_human_review", False))
+        # 匹配与 NG 同时成立、或结果已标记待复核时，不得累计正向步骤。
+        if needs_human_review or (matches and ng_violation):
+            if self._consecutive_ok > 0:
+                logger.info("待复核，清空连续OK计数（步骤 [{}]）", current_step.name)
+            self._consecutive_ok = 0
+            return {
+                "event": "needs_review",
+                "message": "判定冲突或待复核，不累计正向步骤",
+                "confidence": confidence,
+                "needs_human_review": True,
+            }
         evidence_source = str(action_result.get("evidence_source") or "")
         # 参考序列对齐已在引擎内验证了开始态 -> 过程 -> 结束态的时序转移，
         # 不再强制它伪造 held/at_target 等动作类别专用字段。
@@ -243,9 +255,6 @@ class SOPStateMachine:
                 "confidence": confidence,
                 "transition_reason": transition.reason,
             }
-        if matches:
-            ng_violation = False
-
         if matches and confidence >= self.MIN_CONFIDENCE:
             self._consecutive_ng = 0
             self._consecutive_ok += 1
@@ -354,6 +363,24 @@ class SOPStateMachine:
         matched_step = action_result.get("matched_step", -1)
         confidence = action_result.get("confidence", 0.0)
         action_desc = action_result.get("action", "")
+        needs_human_review = bool(action_result.get("needs_human_review", False))
+        if type(matched_step) is not int or type(confidence) not in (int, float) or not 0 <= confidence <= 1:
+            return {"event": "needs_review", "needs_human_review": True, "message": "无效步骤或置信度"}
+        matches_expected = action_result.get("matches_expected", matched_step >= 0)
+        idle = bool(action_result.get("idle", False))
+        ng_violation = bool(action_result.get("ng_violation", False))
+        interlock_reasons = action_result.get("interlock_reasons") or []
+
+        # 闭锁、待复核或匹配/NG 冲突时，不能仅凭 matched_step 记为步骤完成。
+        if needs_human_review or (bool(matches_expected) and ng_violation):
+            return {
+                "event": "needs_review",
+                "message": f"全局判定待复核: {action_desc}",
+                "confidence": confidence,
+                "needs_human_review": True,
+            }
+        if interlock_reasons or idle or matches_expected is not True:
+            return {"event": "observing", "message": f"观察中: {action_desc}"}
 
         if matched_step < 0 or confidence < self.MIN_CONFIDENCE:
             return {"event": "observing", "message": f"观察中: {action_desc}"}

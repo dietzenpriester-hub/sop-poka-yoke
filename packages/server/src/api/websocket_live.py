@@ -6,7 +6,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from loguru import logger
 
-from src.core.security import verify_token
+from src.core.security import station_allowed, verify_token
 
 router = APIRouter()
 
@@ -52,8 +52,11 @@ async def websocket_live(websocket: WebSocket, station_id: str):
     if not user_role:
         await websocket.close(code=4403)
         return
+    if not station_allowed(user_payload if isinstance(user_payload, dict) else {}, station_id):
+        logger.warning("拒绝越出工位范围的 WebSocket: user_id={} station={}", user_id, station_id)
+        await websocket.close(code=4403)
+        return
 
-    # 非管理员用户连接时记录审计日志，便于追踪越权访问
     if user_role != "admin":
         logger.info("非管理员用户(id={}, role={})连接工位 {} 的 WebSocket", user_id, user_role, station_id)
 

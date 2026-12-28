@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { ref, onMounted } from "vue";
+import { ref, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
+import EyewearReviews from "@/components/EyewearReviews.vue";
 import { ElMessage } from "element-plus";
 import { completionCheckApi, type CompletionCheckItem, type CompletionCheckStats } from "@/api/completionCheck";
 import { parseErrorMsg } from "@/utils/httpError";
@@ -37,9 +39,17 @@ function resultLabel(r: string): string {
   }
 }
 
-function similarityPercent(s: number): string {
+function similarityPercent(s: number | null): string {
+  if (s == null || !Number.isFinite(s)) return "未评分";
   const p = s <= 1 ? s * 100 : s;
-  return `${Number.isFinite(p) ? p.toFixed(1) : "0"}%`;
+  return `${p.toFixed(1)}%`;
+}
+
+function itemStatus(item: Record<string, unknown>): string {
+  if (item.passed === true) return "通过";
+  if (item.passed === false) return "未通过";
+  const status = String(item.result || "REVIEW");
+  return status === "OK" ? "通过" : status === "NG" ? "未通过" : resultLabel(status);
 }
 
 async function loadList() {
@@ -93,10 +103,12 @@ function openDetail(item: CompletionCheckItem) {
   showDetailDialog.value = true;
 }
 
-onMounted(() => {
-  loadList();
-  loadStats();
-});
+const route = useRoute();
+const router = useRouter();
+watch(() => route.query.view, (view) => {
+  showDetailDialog.value = false;
+  if (view !== "shadow") handleSearch();
+}, { immediate: true });
 </script>
 
 <template>
@@ -105,6 +117,13 @@ onMounted(() => {
       <h2>完工检验记录</h2>
     </div>
 
+    <el-tabs :model-value="route.query.view === 'shadow' ? 'shadow' : 'production'"
+      @tab-change="router.replace({ query: $event === 'shadow' ? { view: 'shadow' } : {} })">
+      <el-tab-pane label="正式检验" name="production" />
+      <el-tab-pane label="眼镜旁路复核" name="shadow" />
+    </el-tabs>
+    <EyewearReviews v-if="route.query.view === 'shadow'" />
+    <template v-else>
     <el-row :gutter="16" style="margin-top: 16px">
       <el-col :xs="12" :sm="6">
         <el-card shadow="hover" class="stat-card">
@@ -207,7 +226,7 @@ onMounted(() => {
       />
     </div>
 
-    <el-dialog v-model="showDetailDialog" title="完工检验详情" width="800px" destroy-on-close>
+    <el-dialog v-model="showDetailDialog" title="完工检验详情" width="min(800px, 94vw)" destroy-on-close>
       <template v-if="detailItem">
         <el-descriptions :column="2" border>
           <el-descriptions-item label="ID">{{ detailItem.id }}</el-descriptions-item>
@@ -236,9 +255,20 @@ onMounted(() => {
 
         <template v-if="detailItem.check_items && detailItem.check_items.length > 0">
           <el-divider content-position="left">检查项目</el-divider>
-          <pre style="background: #f5f5f5; padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 13px">{{ JSON.stringify(detailItem.check_items, null, 2) }}</pre>
+          <el-table :data="detailItem.check_items">
+            <el-table-column label="检查项" min-width="140">
+              <template #default="{ row, $index }">{{ row.name || row.item || `检查项 ${$index + 1}` }}</template>
+            </el-table-column>
+            <el-table-column label="判定" width="120">
+              <template #default="{ row }">{{ itemStatus(row) }}</template>
+            </el-table-column>
+            <el-table-column label="说明" min-width="160">
+              <template #default="{ row }">{{ row.message || row.reason || row.description || "—" }}</template>
+            </el-table-column>
+          </el-table>
         </template>
       </template>
     </el-dialog>
+    </template>
   </div>
 </template>

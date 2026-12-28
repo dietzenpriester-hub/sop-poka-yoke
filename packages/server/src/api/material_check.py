@@ -5,7 +5,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_db
-from src.core.security import get_current_user
+from src.core.security import get_current_user, require_admin
 from src.models.material_check import MaterialCheck
 from src.models.workorder import WorkOrder
 from src.schemas.material_check import MaterialCheckCreate, MaterialCheckListResponse, MaterialCheckResponse, MaterialCheckStats
@@ -50,11 +50,13 @@ async def list_material_checks(
 async def create_material_check(
     data: MaterialCheckCreate,
     db: AsyncSession = Depends(get_db),
-    _: dict = Depends(get_current_user),
+    _: dict = Depends(require_admin),
 ):
-    wo = await db.execute(select(WorkOrder.id).where(WorkOrder.id == data.workorder_id))
-    if not wo.scalar_one_or_none():
+    wo = (await db.execute(select(WorkOrder).where(WorkOrder.id == data.workorder_id).with_for_update().execution_options(populate_existing=True))).scalar_one_or_none()
+    if wo is None:
         raise HTTPException(status_code=404, detail="工单不存在")
+    if wo.status not in {"running", "awaiting_review"} or not wo.run_id:
+        raise HTTPException(status_code=409, detail="只能为未结束且有运行身份的工单写入物料检验")
     row = MaterialCheck(**data.model_dump())
     db.add(row)
     await db.commit()

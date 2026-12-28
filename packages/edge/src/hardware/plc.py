@@ -32,7 +32,7 @@ class PLCController:
         if not self._client:
             logger.warning("PLC 未连接，读寄存器失败: addr={} count={}", address, count)
             return None
-        result = self._client.read_holding_registers(address, count)
+        result = self._client.read_holding_registers(address, count=count)
         if result.isError():
             logger.warning("PLC 读寄存器失败: addr={} count={} resp={}", address, count, result)
             return None

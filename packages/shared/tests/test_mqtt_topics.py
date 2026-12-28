@@ -25,6 +25,12 @@ def test_step_complete_topic_format():
     assert topics.step_complete("S-A_1") == "sop/S-A_1/step/complete"
 
 
+def test_step_ack_topic_format():
+    topics = MQTTTopics()
+    assert topics.step_ack("ST-01") == "sop/ST-01/step/ack"
+    assert topics.material_check("ST-01") == "sop/ST-01/material/check"
+
+
 def test_alert_topic_format():
     """告警主题为 `{prefix}/{station_id}/alert/raise`。"""
     topics = MQTTTopics()

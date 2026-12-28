@@ -3,6 +3,9 @@ import api from "./index";
 export interface WorkOrderItem {
   id: number;
   sn: string;
+  run_id?: string | null;
+  station_code?: string | null;
+  template_revision?: string | null;
   station_id: number | null;
   sop_template_id: number | null;
   status: string;
@@ -40,6 +43,8 @@ export const workorderApi = {
     api.post<WorkOrderItem>("/workorder/", data),
   start: (id: number) => api.post<{ message: string; edge_device_id: string | null }>(`/workorder/${id}/start`),
   complete: (id: number) => api.put(`/workorder/${id}/complete`),
+  releaseCheck: (id: number) => api.get<{ eligible: boolean; reasons: string[] }>(`/workorder/${id}/release-check`),
+  abort: (id: number, reason: string) => api.post(`/workorder/${id}/abort`, { reason }),
   steps: (id: number) => api.get<StepRecordItem[]>(`/workorder/${id}/steps`),
   delete: (id: number) => api.delete(`/workorder/${id}`),
 };

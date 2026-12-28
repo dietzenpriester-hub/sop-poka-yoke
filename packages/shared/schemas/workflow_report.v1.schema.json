@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sop-poka-yoke.local/schemas/workflow_report.v1.schema.json",
+  "title": "WorkflowShadowReportV1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "mode",
+    "release_allowed",
+    "result",
+    "identity",
+    "config_revision",
+    "steps"
+  ],
+  "properties": {
+    "schema_version": { "const": "workflow.v1" },
+    "mode": { "const": "offline_shadow" },
+    "release_allowed": { "const": false },
+    "result": { "enum": ["MATCH", "NG", "REVIEW", "UNDECIDED"] },
+    "identity": { "type": "object" },
+    "config_revision": { "type": "string", "minLength": 64, "maxLength": 64 },
+    "steps": { "type": "array" },
+    "reasons": { "type": "array" },
+    "failures": { "type": "array" },
+    "reviews": { "type": "array" },
+    "undecided": { "type": "array" },
+    "evidence_source": { "type": "string" },
+    "independent_verification": { "type": "boolean" },
+    "simulated_detector": { "type": "boolean" }
+  }
+}

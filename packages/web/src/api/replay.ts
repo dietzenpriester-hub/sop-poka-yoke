@@ -25,7 +25,7 @@ export const replayApi = {
     date_to?: string;
     skip?: number;
     limit?: number;
-  }) => api.get<{ items: VideoClip[] }>("/replay/clips", { params }),
+  }) => api.get<{ items: VideoClip[]; total: number }>("/replay/clips", { params }),
 
   getClipUrl: (objectName: string) =>
     api.get<{ url: string }>("/replay/clip-url", { params: { object_name: objectName } }),

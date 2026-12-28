@@ -1,133 +1,130 @@
-"""边缘数据入库服务测试：step/complete 落库、complete 收尾工单、step/video 回填。"""
+"""用真实服务验证串单、旧消息隔离、幂等和统一完工门禁。"""
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
 
 from src.models.alert import AlertEvent
-from src.models.workorder import StepRecord
-from src.schemas.workorder import WorkOrderCreate
-from src.services.edge_ingest_service import (
-    attach_step_video,
-    ingest_step_record,
-)
-from src.services.workorder_service import WorkOrderService
-
-_svc = WorkOrderService()
+from src.models.workorder import EdgeEventQuarantine, StepRecord
+from src.services.edge_ingest_service import attach_step_video, ingest_step_record
 
 
-@pytest.mark.asyncio
-async def test_ingest_step_record_writes_record(db_session):
-    wo = await _svc.create(db_session, WorkOrderCreate(sn="SN-STEP", status="running"))
-    rec = await ingest_step_record(
-        db_session,
-        "ST-01",
-        {
-            "work_order_sn": "SN-STEP",
-            "step_index": 0,
-            "step_name": "拧螺丝",
-            "result": "ok",
-            "confidence": 0.91,
-            "event": "step_ok",
-        },
-    )
-    assert rec is not None
-    assert rec.workorder_id == wo.id
-    assert rec.result == "OK"
-    assert rec.step_name == "拧螺丝"
-    assert rec.confidence == "0.91"
-    assert rec.detail["event"] == "step_ok"
-
-
-@pytest.mark.asyncio
-async def test_ingest_step_record_is_idempotent_by_event_id(db_session):
-    await _svc.create(db_session, WorkOrderCreate(sn="SN-IDEMPOTENT", status="running"))
-    payload = {
-        "work_order_sn": "SN-IDEMPOTENT",
-        "step_index": 0,
-        "step_name": "取杯",
-        "result": "OK",
-        "event": "step_ok",
-        "event_id": "ST-01:SN-IDEMPOTENT:0:OK",
+def payload(wo, **changes):
+    return {
+        "workorder_id": wo.id, "work_order_sn": wo.sn, "run_id": wo.run_id,
+        "station_code": wo.station_code, "sop_template_id": wo.sop_template_id,
+        "template_revision": wo.template_revision, "event_id": str(uuid4()),
+        "step_index": 0, "step_name": "检查", "result": "OK", "confidence": 0.91,
+        "event": "step_ok", **changes,
     }
 
-    first = await ingest_step_record(db_session, "ST-01", payload)
-    second = await ingest_step_record(db_session, "ST-01", payload)
-    rows = await db_session.execute(
-        select(StepRecord).where(StepRecord.workorder_id == first.workorder_id)
-    )
 
-    assert second.id == first.id
-    assert len(rows.scalars().all()) == 1
-
-
-@pytest.mark.asyncio
-async def test_ingest_complete_marks_workorder_done(db_session):
-    wo = await _svc.create(db_session, WorkOrderCreate(sn="SN-DONE2", status="running"))
-    await ingest_step_record(
-        db_session,
-        "ST-01",
-        {
-            "work_order_sn": "SN-DONE2",
-            "step_index": 1,
-            "result": "OK",
-            "confidence": 0.95,
-            "event": "complete",
-        },
-    )
-    refreshed = await _svc.get_by_id(db_session, wo.id)
-    assert refreshed.status == "done"
-    assert refreshed.end_time is not None
+async def test_ingest_writes_exact_run_and_idempotent(db_session, run_factory):
+    wo = await run_factory()
+    event = payload(wo)
+    first = await ingest_step_record(db_session, wo.station_code, event)
+    second = await ingest_step_record(db_session, wo.station_code, event)
+    assert first.id == second.id
+    assert first.detail["run_id"] == wo.run_id
+    assert first.workorder_id == wo.id
+    assert len((await db_session.execute(select(StepRecord))).scalars().all()) == 1
 
 
-@pytest.mark.asyncio
-async def test_ingest_skips_when_no_workorder(db_session):
-    rec = await ingest_step_record(
-        db_session,
-        "ST-01",
-        {"work_order_sn": "SN-NOT-EXIST", "step_index": 0, "result": "NG", "event": "step_ng"},
-    )
+async def test_complete_uses_gate_instead_of_trusting_event(db_session, run_factory):
+    wo = await run_factory(steps=[{"name": "首步"}, {"name": "末步"}])
+    await ingest_step_record(db_session, wo.station_code, payload(wo, event="complete", step_index=1, step_name="末步"))
+    assert wo.status == "awaiting_review"
+    assert wo.end_time is None
+    assert wo.extra["release_blockers"]
+    # 乱序的首步抵达后重新核对，完整且无异常才能完成。
+    await ingest_step_record(db_session, wo.station_code, payload(wo, step_name="首步"))
+    assert wo.status == "done"
+
+
+async def test_complete_with_all_required_checks_passes(db_session, run_factory):
+    wo = await run_factory()
+    await ingest_step_record(db_session, wo.station_code, payload(wo, event="complete"))
+    assert wo.status == "done"
+    assert wo.end_time is not None
+
+
+async def test_same_sn_old_event_never_closes_other_station(db_session, run_factory):
+    old = await run_factory("SAME-SN")
+    new = await run_factory("SAME-SN")
+    record = await ingest_step_record(db_session, old.station_code, payload(old, event="complete"))
+    assert record.workorder_id == old.id
+    assert old.status == "done"
+    assert new.status == "running"
+
+
+@pytest.mark.parametrize("field,value", [
+    ("run_id", "old-run"), ("workorder_id", 99999), ("template_revision", "stale"),
+    ("sop_template_id", 99999), ("station_code", "wrong-station"), ("work_order_sn", "WRONG"),
+])
+async def test_identity_mismatch_is_quarantined(db_session, run_factory, field, value):
+    wo = await run_factory()
+    rec = await ingest_step_record(db_session, wo.station_code, payload(wo, **{field: value}))
     assert rec is None
-    total = (await db_session.execute(__import__("sqlalchemy").select(StepRecord))).scalars().all()
-    assert total == []
+    assert wo.status == "running"
+    quarantined = (await db_session.execute(select(EdgeEventQuarantine))).scalars().all()
+    assert len(quarantined) == 1
+    assert quarantined[0].payload[field] == value
 
 
-@pytest.mark.asyncio
-async def test_ingest_prefers_running_workorder(db_session):
-    await _svc.create(db_session, WorkOrderCreate(sn="SN-DUP", status="done"))
-    running = await _svc.create(db_session, WorkOrderCreate(sn="SN-DUP", status="running"))
-    rec = await ingest_step_record(
-        db_session,
-        "ST-01",
-        {"work_order_sn": "SN-DUP", "step_index": 0, "result": "OK", "event": "step_ok"},
-    )
-    assert rec.workorder_id == running.id
+async def test_legacy_message_not_guessed_by_sn(db_session, run_factory):
+    wo = await run_factory()
+    rec = await ingest_step_record(db_session, wo.station_code, {
+        "work_order_sn": wo.sn, "step_index": 0, "result": "OK", "event": "complete",
+    })
+    assert rec is None
+    assert wo.status == "running"
+    assert (await db_session.execute(select(EdgeEventQuarantine))).scalar_one()
 
 
-@pytest.mark.asyncio
-async def test_attach_step_video_backfills_record_and_alert(db_session):
-    wo = await _svc.create(db_session, WorkOrderCreate(sn="SN-VID", status="running"))
-    sr = StepRecord(workorder_id=wo.id, step_index=2, step_name="装配", result="NG")
-    alert = AlertEvent(station_code="ST-01", step_index=2, alert_type="STEP_NG", severity="ERROR")
-    db_session.add_all([sr, alert])
+async def test_override_preserves_reason_but_cannot_pass(db_session, run_factory):
+    wo = await run_factory()
+    rec = await ingest_step_record(db_session, wo.station_code, payload(
+        wo, event="complete", result="OVERRIDE", operator_id="badge-1", reason="人工处理",
+    ))
+    assert rec.detail["reason"] == "人工处理"
+    assert rec.detail["operator_id"] == "badge-1"
+    assert wo.status == "awaiting_review"
+
+
+async def test_late_ng_revokes_done_and_cannot_be_erased_by_ok(db_session, run_factory):
+    wo = await run_factory()
+    await ingest_step_record(db_session, wo.station_code, payload(wo, event="complete"))
+    assert wo.status == "done"
+    await ingest_step_record(db_session, wo.station_code, payload(wo, event="step_ng", result="NG"))
+    await ingest_step_record(db_session, wo.station_code, payload(wo, event="complete"))
+    assert wo.status == "awaiting_review"
+
+
+async def test_event_id_conflict_is_not_silently_accepted(db_session, run_factory):
+    wo = await run_factory()
+    event = payload(wo)
+    await ingest_step_record(db_session, wo.station_code, event)
+    rec = await ingest_step_record(db_session, wo.station_code, {**event, "result": "NG", "event": "step_ng"})
+    assert rec is None
+    assert (await db_session.execute(select(EdgeEventQuarantine))).scalar_one()
+
+
+async def test_video_only_attaches_to_original_run(db_session, run_factory):
+    old = await run_factory("SAME")
+    new = await run_factory("SAME")
+    rec = await ingest_step_record(db_session, old.station_code, payload(old, result="NG", event="step_ng"))
+    old_alert = AlertEvent(workorder_id=old.id, station_code=old.station_code, step_index=0, alert_type="STEP_NG")
+    unrelated = AlertEvent(workorder_id=new.id, station_code=old.station_code, step_index=0, alert_type="STEP_NG")
+    db_session.add_all([old_alert, unrelated])
     await db_session.commit()
-
-    ok = await attach_step_video(
-        db_session,
-        "ST-01",
-        {
-            "work_order_sn": "SN-VID",
-            "step_index": 2,
-            "video_url": "sop-videos/SN-VID_step2_STEP_NG_20250101_120000.mp4",
-        },
-    )
-    assert ok is True
-    await db_session.refresh(sr)
-    await db_session.refresh(alert)
-    assert sr.video_url.endswith(".mp4")
-    assert alert.video_url == sr.video_url
+    assert await attach_step_video(db_session, old.station_code, payload(old, video_url="sop-videos/original.mp4"))
+    assert rec.video_url == old_alert.video_url
+    assert not unrelated.video_url
 
 
-@pytest.mark.asyncio
-async def test_attach_step_video_empty_url_noop(db_session):
-    ok = await attach_step_video(db_session, "ST-01", {"work_order_sn": "SN-X", "step_index": 0, "video_url": ""})
-    assert ok is False
+async def test_ambiguous_video_is_retained_for_review(db_session, run_factory):
+    wo = await run_factory()
+    for _ in range(2):
+        await ingest_step_record(db_session, wo.station_code, payload(wo))
+    assert not await attach_step_video(db_session, wo.station_code, payload(wo, video_url="clip.mp4"))
+    assert (await db_session.execute(select(EdgeEventQuarantine))).scalar_one()
