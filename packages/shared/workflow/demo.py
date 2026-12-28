@@ -13,9 +13,31 @@ DEMO_DOCUMENT: dict[str, Any] = {
         "id": "demo_pack",
         "revision": "demo-1",
         "steps": [
-            {"step_id": "load_a", "capability": "place", "version": 1, "part_no": "A", "slot_id": "S1", "required_qty": 1, "depends_on": []},
-            {"step_id": "load_b", "capability": "place", "version": 1, "part_no": "B", "slot_id": "S2", "required_qty": 1, "depends_on": []},
-            {"step_id": "before_close", "capability": "inspect", "version": 1, "depends_on": ["load_a", "load_b"], "require_current_slots": ["S1", "S2"]},
+            {
+                "step_id": "load_a",
+                "capability": "place",
+                "version": 1,
+                "part_no": "A",
+                "slot_id": "S1",
+                "required_qty": 1,
+                "depends_on": [],
+            },
+            {
+                "step_id": "load_b",
+                "capability": "place",
+                "version": 1,
+                "part_no": "B",
+                "slot_id": "S2",
+                "required_qty": 1,
+                "depends_on": [],
+            },
+            {
+                "step_id": "before_close",
+                "capability": "inspect",
+                "version": 1,
+                "depends_on": ["load_a", "load_b"],
+                "require_current_slots": ["S1", "S2"],
+            },
         ],
         "materials": [
             {"part_no": "A", "allowed_slots": ["S1"]},
@@ -26,8 +48,16 @@ DEMO_DOCUMENT: dict[str, Any] = {
         "invalidate_dependents_on_removal": True,
     },
     "station_profiles": [
-        {"station_code": "DEMO-A", "source": "sim-a", "slots": {"S1": [0.1, 0.3, 0.4, 0.8], "S2": [0.6, 0.3, 0.9, 0.8]}},
-        {"station_code": "DEMO-B", "source": "sim-b", "slots": {"S1": [0.6, 0.3, 0.9, 0.8], "S2": [0.1, 0.3, 0.4, 0.8]}},
+        {
+            "station_code": "DEMO-A",
+            "source": "sim-a",
+            "slots": {"S1": [0.1, 0.3, 0.4, 0.8], "S2": [0.6, 0.3, 0.9, 0.8]},
+        },
+        {
+            "station_code": "DEMO-B",
+            "source": "sim-b",
+            "slots": {"S1": [0.6, 0.3, 0.9, 0.8], "S2": [0.1, 0.3, 0.4, 0.8]},
+        },
     ],
 }
 
@@ -38,10 +68,38 @@ FIXTURE_DOCUMENT: dict[str, Any] = {
         "id": "demo_fixture",
         "revision": "demo-1",
         "steps": [
-            {"step_id": "pick", "capability": "pick", "version": 1, "part_no": "P", "source_slot": "SRC", "slot_id": "SRC", "depends_on": []},
-            {"step_id": "into_fixture", "capability": "place", "version": 1, "part_no": "P", "slot_id": "FIX", "depends_on": ["pick"]},
-            {"step_id": "unload", "capability": "place", "version": 1, "part_no": "P", "slot_id": "OUT", "depends_on": ["into_fixture"]},
-            {"step_id": "final", "capability": "inspect", "version": 1, "depends_on": ["unload"], "require_current_slots": ["OUT"]},
+            {
+                "step_id": "pick",
+                "capability": "pick",
+                "version": 1,
+                "part_no": "P",
+                "source_slot": "SRC",
+                "slot_id": "SRC",
+                "depends_on": [],
+            },
+            {
+                "step_id": "into_fixture",
+                "capability": "place",
+                "version": 1,
+                "part_no": "P",
+                "slot_id": "FIX",
+                "depends_on": ["pick"],
+            },
+            {
+                "step_id": "unload",
+                "capability": "place",
+                "version": 1,
+                "part_no": "P",
+                "slot_id": "OUT",
+                "depends_on": ["into_fixture"],
+            },
+            {
+                "step_id": "final",
+                "capability": "inspect",
+                "version": 1,
+                "depends_on": ["unload"],
+                "require_current_slots": ["OUT"],
+            },
         ],
         "materials": [{"part_no": "P", "allowed_slots": ["SRC", "FIX", "OUT"]}],
         "controlled_slots": ["SRC", "FIX", "OUT"],
@@ -82,7 +140,10 @@ def _center_of(roi: list[float]) -> list[float]:
 
 
 def _lerp(start: list[float], end: list[float], ratio: float) -> list[float]:
-    return [start[0] + (end[0] - start[0]) * ratio, start[1] + (end[1] - start[1]) * ratio]
+    return [
+        start[0] + (end[0] - start[0]) * ratio,
+        start[1] + (end[1] - start[1]) * ratio,
+    ]
 
 
 class EventFactory:
@@ -96,7 +157,7 @@ class EventFactory:
     def _base(self, kind: str) -> dict:
         self.sequence += 1
         self.clock += 0.1
-        return {
+        event = {
             "event_id": uuid4().hex,
             "source_id": self.source_id,
             "sequence": self.sequence,
@@ -108,8 +169,12 @@ class EventFactory:
             "attempt_id": self.identity["attempt_id"],
             "station_code": self.identity["station_code"],
             "workorder_id": self.identity["workorder_id"],
+            "work_order_sn": self.identity.get("work_order_sn"),
             "clock_trusted": True,
         }
+        if self.identity.get("template_revision"):
+            event["template_revision"] = self.identity["template_revision"]
+        return event
 
     def observe(self, instances: list[dict], **extra: Any) -> dict:
         event = self._base("observe")
@@ -137,7 +202,9 @@ class EventFactory:
         return event
 
 
-def _instance(instance_id: str, part_no: str | None, center: list[float], **extra: Any) -> dict:
+def _instance(
+    instance_id: str, part_no: str | None, center: list[float], **extra: Any
+) -> dict:
     payload = {
         "instance_id": instance_id,
         "part_no": part_no,
@@ -164,7 +231,14 @@ def move_and_stable(
     held = list(hold or [])
     factory.observe(held + [_instance(instance_id, part_no, start)])
     for index in range(1, move_frames + 1):
-        factory.observe(held + [_instance(instance_id, part_no, _lerp(start, target, index / move_frames))])
+        factory.observe(
+            held
+            + [
+                _instance(
+                    instance_id, part_no, _lerp(start, target, index / move_frames)
+                )
+            ]
+        )
     for _ in range(stable_frames):
         factory.observe(held + [_instance(instance_id, part_no, target)])
 
@@ -176,40 +250,81 @@ def station_slots(document: dict, station_code: str) -> dict[str, list[float]]:
     raise KeyError(station_code)
 
 
+def _place_steps(document: dict) -> list[dict]:
+    steps = []
+    for step in (document.get("process") or {}).get("steps") or []:
+        if not isinstance(step, dict):
+            continue
+        if (
+            step.get("capability") in {"place", "transfer", "presence", "count"}
+            and step.get("part_no")
+            and step.get("slot_id")
+        ):
+            steps.append(step)
+    return steps
+
+
 def play_pack(
     document: dict,
     station_code: str,
     *,
-    order: tuple[str, str] = ("A", "B"),
+    order: tuple[str, ...] | None = None,
     spatial_from: str | None = None,
 ) -> tuple[dict, list[dict]]:
-    """按工位目标区生成入槽轨迹。spatial_from 用于把另一站的左右轨迹原样重放。"""
+    """按工艺步骤和工位槽位生成入槽轨迹，不绑定固定料号或槽位名。"""
     identity = new_identity(station_code)
-    source = next(item["source"] for item in document["station_profiles"] if item["station_code"] == station_code)
+    source = next(
+        item["source"]
+        for item in document["station_profiles"]
+        if item["station_code"] == station_code
+    )
     factory = EventFactory(identity, source)
-    visual_station = spatial_from or station_code
-    visual_slots = station_slots(document, visual_station)
-    targets = {
-        "A": _center_of(visual_slots["S1"] if spatial_from is None else station_slots(document, spatial_from)["S1"]),
-        "B": _center_of(visual_slots["S2"] if spatial_from is None else station_slots(document, spatial_from)["S2"]),
-    }
-    # 原样重放空间轨迹时，使用来源站的左右坐标，而不是目标站绑定。
-    if spatial_from:
-        source_slots = station_slots(document, spatial_from)
-        targets = {"A": _center_of(source_slots["S1"]), "B": _center_of(source_slots["S2"])}
-    starts = {"A": [targets["A"][0], 0.1], "B": [targets["B"][0], 0.1]}
-    ids = {"A": f"{identity['attempt_id']}-A", "B": f"{identity['attempt_id']}-B"}
+    visual_slots = station_slots(document, spatial_from or station_code)
+    place_steps = _place_steps(document)
+    if order:
+        ranked = {part: index for index, part in enumerate(order)}
+        place_steps = sorted(
+            place_steps,
+            key=lambda step: ranked.get(str(step.get("part_no")), len(ranked)),
+        )
     placed: list[dict] = []
     factory.observe([])
-    for part in order:
-        move_and_stable(factory, ids[part], part, starts[part], targets[part], hold=placed)
-        placed.append(_instance(ids[part], part, targets[part]))
-    factory.checkpoint()
+    for step in place_steps:
+        part = str(step["part_no"])
+        slot_id = str(step["slot_id"])
+        if slot_id not in visual_slots:
+            raise KeyError(slot_id)
+        target = _center_of(visual_slots[slot_id])
+        qty = int(step.get("required_qty") or 1)
+        for index in range(qty):
+            instance_id = f"{identity['attempt_id']}-{part}-{slot_id}-{index + 1}"
+            offset = [target[0] + index * 0.02, target[1]]
+            move_and_stable(
+                factory, instance_id, part, [offset[0], 0.1], offset, hold=placed
+            )
+            placed.append(_instance(instance_id, part, offset))
+    inspect_ids = [
+        str(step["step_id"])
+        for step in (document.get("process") or {}).get("steps") or []
+        if isinstance(step, dict)
+        and step.get("capability") == "inspect"
+        and step.get("step_id")
+    ]
+    for checkpoint_id in inspect_ids or ["before_close"]:
+        factory.checkpoint(checkpoint_id)
     factory.end()
     return identity, factory.events
 
 
-def clone_events_for_run(events: list[dict], identity: dict, source_id: str) -> list[dict]:
+def play_process(
+    document: dict, station_code: str, **kwargs: Any
+) -> tuple[dict, list[dict]]:
+    return play_pack(document, station_code, **kwargs)
+
+
+def clone_events_for_run(
+    events: list[dict], identity: dict, source_id: str
+) -> list[dict]:
     cloned = []
     for event in events:
         item = deepcopy(event)
@@ -219,6 +334,7 @@ def clone_events_for_run(events: list[dict], identity: dict, source_id: str) -> 
         item["attempt_id"] = identity["attempt_id"]
         item["station_code"] = identity["station_code"]
         item["workorder_id"] = identity["workorder_id"]
+        item["work_order_sn"] = identity.get("work_order_sn")
         item["source_id"] = source_id
         cloned.append(item)
     return cloned

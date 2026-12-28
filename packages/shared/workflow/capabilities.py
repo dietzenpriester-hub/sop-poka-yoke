@@ -7,27 +7,48 @@ from typing import Any
 CAPABILITIES: dict[str, dict[str, Any]] = {
     "pick": {
         "version": 1,
-        "params": ["part_no", "source_slot", "slot_id", "required_qty", "stable_frames"],
+        "implemented": True,
+        "params": [
+            "part_no",
+            "source_slot",
+            "slot_id",
+            "required_qty",
+            "stable_frames",
+        ],
         "inputs": ["instance_track"],
         "facts": ["departed_source"],
         "missing": ["source_not_visible", "identity_unknown", "track_lost"],
     },
     "place": {
         "version": 1,
+        "implemented": True,
         "params": ["part_no", "slot_id", "required_qty", "stable_frames"],
         "inputs": ["instance_track"],
         "facts": ["placed_in_slot"],
-        "missing": ["target_not_visible", "identity_unknown", "already_in_place", "track_lost"],
+        "missing": [
+            "target_not_visible",
+            "identity_unknown",
+            "already_in_place",
+            "track_lost",
+        ],
     },
     "transfer": {
         "version": 1,
-        "params": ["part_no", "source_slot", "slot_id", "required_qty", "stable_frames"],
+        "implemented": True,
+        "params": [
+            "part_no",
+            "source_slot",
+            "slot_id",
+            "required_qty",
+            "stable_frames",
+        ],
         "inputs": ["instance_track"],
         "facts": ["transferred"],
         "missing": ["source_not_visible", "target_not_visible", "identity_unknown"],
     },
     "presence": {
         "version": 1,
+        "implemented": True,
         "params": ["part_no", "slot_id", "required_qty"],
         "inputs": ["slot_state"],
         "facts": ["present"],
@@ -35,6 +56,7 @@ CAPABILITIES: dict[str, dict[str, Any]] = {
     },
     "count": {
         "version": 1,
+        "implemented": True,
         "params": ["part_no", "slot_id", "required_qty"],
         "inputs": ["instance_ids"],
         "facts": ["counted"],
@@ -42,6 +64,7 @@ CAPABILITIES: dict[str, dict[str, Any]] = {
     },
     "inspect": {
         "version": 1,
+        "implemented": True,
         "params": ["require_current_slots"],
         "inputs": ["slot_state", "identities"],
         "facts": ["checkpoint_clear"],
@@ -49,6 +72,7 @@ CAPABILITIES: dict[str, dict[str, Any]] = {
     },
     "scan": {
         "version": 1,
+        "implemented": True,
         "params": ["part_no"],
         "inputs": ["trusted_scan"],
         "facts": ["code_read"],
@@ -57,11 +81,21 @@ CAPABILITIES: dict[str, dict[str, Any]] = {
     },
     "bind": {
         "version": 1,
+        "implemented": True,
         "params": [],
         "inputs": ["scan", "receipt"],
         "facts": ["bound"],
         "missing": ["receipt_missing"],
         "devices": ["scanner", "mes"],
+    },
+    "fasten": {
+        "version": 1,
+        "implemented": True,
+        "params": ["hole_id", "program"],
+        "inputs": ["device_result"],
+        "facts": ["fastened"],
+        "missing": ["receipt_missing", "late_receipt"],
+        "devices": ["driver"],
     },
 }
 
@@ -71,3 +105,8 @@ def capability_spec(name: str, version: int) -> dict[str, Any] | None:
     if spec is None or int(spec["version"]) != int(version):
         return None
     return spec
+
+
+def capability_implemented(name: str | None) -> bool:
+    spec = CAPABILITIES.get(name or "")
+    return bool(spec and spec.get("implemented") is True)

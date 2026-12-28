@@ -75,7 +75,10 @@
         },
         "stable_frames": { "type": "integer", "minimum": 1 },
         "optional": { "type": "boolean" },
-        "branch_when": { "type": "object" }
+        "branch_when": { "type": "object" },
+        "hole_id": { "type": "string", "minLength": 1 },
+        "program": { "type": "string", "minLength": 1 },
+        "code_role": { "type": "string", "minLength": 1 }
       }
     },
     "Material": {

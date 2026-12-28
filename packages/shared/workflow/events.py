@@ -6,19 +6,43 @@ import json
 from copy import deepcopy
 from typing import Any
 
-EVENT_KINDS = frozenset({
-    "observe", "checkpoint", "scan", "device_result", "stream_gap", "restart", "end",
-})
+EVENT_KINDS = frozenset(
+    {
+        "observe",
+        "checkpoint",
+        "scan",
+        "bind",
+        "device_result",
+        "stream_gap",
+        "restart",
+        "end",
+    }
+)
 IDENTITY_KEYS = ("run_id", "attempt_id", "station_code")
+OPTIONAL_IDENTITY_KEYS = ("workorder_id", "work_order_sn", "source_id")
 
 
 def canonical_event(event: dict) -> str:
     payload = {key: value for key, value in event.items() if key != "received_at"}
-    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
 
 
 def event_matches_run(event: dict, identity: dict) -> bool:
-    return all(event.get(key) == identity.get(key) for key in IDENTITY_KEYS)
+    if not all(event.get(key) == identity.get(key) for key in IDENTITY_KEYS):
+        return False
+    for key in OPTIONAL_IDENTITY_KEYS:
+        expected = identity.get(key)
+        if expected in (None, ""):
+            continue
+        if event.get(key) != expected:
+            return False
+    return True
 
 
 def ingest_events(events: list[dict], identity: dict) -> dict[str, Any]:
@@ -35,18 +59,30 @@ def ingest_events(events: list[dict], identity: dict) -> dict[str, Any]:
             continue
         event_id = raw.get("event_id")
         if not isinstance(event_id, str) or not event_id:
-            invalid.append({"path": f"events[{index}].event_id", "reason": "缺少事件 ID"})
+            invalid.append(
+                {"path": f"events[{index}].event_id", "reason": "缺少事件 ID"}
+            )
             continue
         if raw.get("kind") not in EVENT_KINDS:
             invalid.append({"path": f"events[{index}].kind", "reason": "未知事件类型"})
             continue
         if type(raw.get("sequence")) is not int or raw["sequence"] < 1:
-            invalid.append({"path": f"events[{index}].sequence", "reason": "采集序号必须为正整数"})
+            invalid.append(
+                {"path": f"events[{index}].sequence", "reason": "采集序号必须为正整数"}
+            )
+            continue
+        evidence_id = raw.get("evidence_id")
+        if not isinstance(evidence_id, str) or not evidence_id:
+            invalid.append(
+                {"path": f"events[{index}].evidence_id", "reason": "缺少证据编号"}
+            )
             continue
         digest = canonical_event(raw)
         if event_id in seen:
             if seen[event_id] != digest:
-                conflicts.append({"event_id": event_id, "reason": "同一事件 ID 内容冲突，已隔离"})
+                conflicts.append(
+                    {"event_id": event_id, "reason": "同一事件 ID 内容冲突，已隔离"}
+                )
             else:
                 duplicates += 1
             continue
@@ -80,15 +116,19 @@ def order_events(events: list[dict]) -> tuple[list[dict], list[dict[str, str]]]:
         source = str(event.get("source_id") or "")
         by_source.setdefault(source, []).append(int(event["sequence"]))
         if event.get("clock_trusted") is False:
-            issues.append({"path": event["event_id"], "reason": "时钟不可信，停止正向确认"})
+            issues.append(
+                {"path": event["event_id"], "reason": "时钟不可信，停止正向确认"}
+            )
     for source, sequences in by_source.items():
         expected = 1
         for sequence in sequences:
             if sequence != expected:
-                issues.append({
-                    "path": f"source.{source}",
-                    "reason": f"采集序号缺序或乱序未核清: 期望 {expected} 实际 {sequence}",
-                })
+                issues.append(
+                    {
+                        "path": f"source.{source}",
+                        "reason": f"采集序号缺序或乱序未核清: 期望 {expected} 实际 {sequence}",
+                    }
+                )
                 break
             expected += 1
     return ordered, issues

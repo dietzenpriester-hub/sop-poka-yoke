@@ -17,5 +17,6 @@ class WorkflowDraft(Base):
     ready = Column(Boolean, nullable=False, default=False)
     enabled = Column(Boolean, nullable=False, default=False)
     notes = Column(Text, default="")
+    history = Column(JSON, nullable=False, default=list)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

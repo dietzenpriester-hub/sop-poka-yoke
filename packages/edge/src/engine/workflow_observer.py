@@ -51,15 +51,17 @@ def detections_to_observe_event(
         part_no, ident = (None, "unknown")
         if resolve_part is not None:
             part_no, ident = resolve_part(det)
-        instances.append({
-            "instance_id": f"track-{track_id}",
-            "track_id": track_id,
-            "part_no": part_no,
-            "identity": ident if part_no else "unknown",
-            "center": center,
-            "visible": det.get("visible", True) is not False,
-            "occluded": det.get("occluded") is True,
-        })
+        instances.append(
+            {
+                "instance_id": f"track-{track_id}",
+                "track_id": track_id,
+                "part_no": part_no,
+                "identity": ident if part_no else "unknown",
+                "center": center,
+                "visible": det.get("visible", True) is not False,
+                "occluded": det.get("occluded") is True,
+            }
+        )
     return {
         "event_id": uuid4().hex,
         "source_id": source_id,
@@ -72,6 +74,7 @@ def detections_to_observe_event(
         "attempt_id": identity["attempt_id"],
         "station_code": identity["station_code"],
         "workorder_id": identity.get("workorder_id"),
+        "work_order_sn": identity.get("work_order_sn"),
         "clock_trusted": True,
         "instances": instances,
     }

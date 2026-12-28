@@ -41,6 +41,7 @@ async def save_draft(db: AsyncSession, name: str, document: dict, notes: str = "
         ready=bool(checked["ready"] and not checked["issues"]),
         enabled=False,
         notes=notes,
+        history=[],
     )
     db.add(row)
     await db.commit()
@@ -60,6 +61,16 @@ async def update_draft(db: AsyncSession, draft_id: int, document: dict, notes: s
             number = int(current.split("draft-r", 1)[1]) + 1
         except ValueError:
             number = 2
+    history = list(row.history or [])
+    history.append(
+        {
+            "revision": row.revision,
+            "document": deepcopy(row.document),
+            "ready": row.ready,
+            "gaps": deepcopy(row.gaps),
+        }
+    )
+    row.history = history
     row.document = deepcopy(document)
     row.gaps = checked["gaps"] or checked["issues"]
     row.ready = bool(checked["ready"] and not checked["issues"])
