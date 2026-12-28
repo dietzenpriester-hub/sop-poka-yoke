@@ -1,0 +1,37 @@
+{
+  "profile": "eyewear-9821-shadow-v1",
+  "source_sha256": "31be0551d7a3a63c1795c199ded817b22b2abef7dd129fdcf720f2bf5cf7df06",
+  "reference_sha256": "929d5b76ae4f6c7ed8608fe0719600cb80aa48cb40c823771e145fe61d80150a",
+  "frame_size": [1080, 1920],
+  "fps": 30,
+  "sample_every": 3,
+  "channels": {
+    "patch": {
+      "search": [540, 940, 1020, 1340],
+      "references": [
+        {"frame": 135, "box": [705, 1020, 743, 1059]},
+        {"frame": 465, "box": [840, 1061, 877, 1099]},
+        {"frame": 1941, "box": [818, 1133, 856, 1178]}
+      ],
+      "min_score": 0.78,
+      "center_gray_range": [75, 155],
+      "tool_gray_min": 180,
+      "min_hits": 3,
+      "max_gap_sec": 1.5
+    },
+    "scanner": {
+      "search": [610, 910, 1070, 1300],
+      "references": [{"frame": 1425, "box": [738, 1048, 890, 1196]}],
+      "min_score": 0.74,
+      "min_hits": 3,
+      "max_gap_sec": 0.6
+    },
+    "tray": {
+      "search": [405, 1120, 680, 1430],
+      "dark_below": 70,
+      "min_score": 0.30,
+      "min_hits": 4,
+      "max_gap_sec": 0.4
+    }
+  }
+}

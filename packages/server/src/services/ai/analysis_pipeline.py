@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import tempfile
 from typing import Any, Callable, Coroutine
 
@@ -64,6 +65,7 @@ class AnalysisPipeline:
         video_minio_path: str,
         process_name: str,
         progress_cb: ProgressCallback | None = None,
+        guide: dict | None = None,
     ) -> list[dict]:
         """执行完整分析管线，返回结构化 SOP 步骤列表。"""
 
@@ -71,6 +73,16 @@ class AnalysisPipeline:
             if progress_cb:
                 await progress_cb(progress, phase, detail)
 
+        guide = guide or {}
+        context = {k: v for k, v in guide.items() if k in {
+            "product_type", "material", "quantity", "required_actions", "scan_required", "focus",
+        } and v}
+        if context:
+            process_name += (
+                f"；工艺提示（非证据）：{json.dumps(context, ensure_ascii=False)}。"
+                "仅在录像确实支持时采用必做动作原名。不可按清单补全动作或数量；"
+                "扫码枪动作只命名为「扫码」，不推断回执。不得以人员姿态或静止作为合格标准。"
+            )
         vlm_ok = await self.vlm_service.check_available()
         if not vlm_ok:
             raise RuntimeError(
@@ -90,7 +102,7 @@ class AnalysisPipeline:
             await _report(0.05, "时序分析与动作分割", {"current_phase": 1, "total_phases": 5})
 
             extraction: ExtractionResult = await loop.run_in_executor(
-                None, self.frame_extractor.extract, tmp_path,
+                None, self.frame_extractor.extract, tmp_path, guide,
             )
         finally:
             import os
@@ -115,6 +127,9 @@ class AnalysisPipeline:
             "keyframes_count": len(extraction.keyframes),
             "segmentation_mode": extraction.segmentation_mode,
             "requires_manual_review": extraction.requires_manual_review,
+            "cycle_cuts": extraction.cycle_cuts,
+            "cycle_error": extraction.cycle_error,
+            "boundaries_confirmed": False,
         })
 
         # === Phase 2: YOLO Detection ===
@@ -142,17 +157,17 @@ class AnalysisPipeline:
         # === Phase 3: VLM Segment-by-Segment Analysis (Core) ===
         await _report(0.32, "VLM 概览分析", {"current_phase": 3, "total_phases": 5, "phase": "VLM 整体概览"})
 
-        overview_sample_count = min(5, len(frames_bgr))
-        if overview_sample_count <= 1:
-            sample_indices = [0]
-        else:
-            sample_indices = [
-                round(i * (len(frames_bgr) - 1) / (overview_sample_count - 1))
-                for i in range(overview_sample_count)
-            ]
-        sample_frames = [frames_bgr[i] for i in sample_indices if i < len(frames_bgr)]
-        overview = await self.vlm_service.analyze_overview(sample_frames, process_name)
-        logger.info("VLM 概览: {}", overview[:200])
+        # 每件单独采样与提问，避免把前一件的扫码或装盘写入后一件。
+        overviews: dict[int, str] = {}
+        for number in range(1, len(extraction.cycle_cuts) + 2):
+            frames = [kf.frame_bgr for seg in segments if seg.cycle_no == number for kf in seg.keyframes]
+            if not frames:
+                raise ValueError(f"第 {number} 周期缺少关键帧，请检查分界")
+            n = min(5, len(frames))
+            samples = [frames[round(i * (len(frames) - 1) / max(n - 1, 1))] for i in range(n)]
+            overviews[number] = await self.vlm_service.analyze_overview(
+                samples, process_name, guide.get("standard_image", ""),
+            )
 
         await _report(0.38, "VLM 逐段分析", {"current_phase": 3, "total_phases": 5, "phase": "VLM 逐段动作识别"})
 
@@ -160,6 +175,8 @@ class AnalysisPipeline:
         previous_actions: list[str] = []
 
         for i, seg in enumerate(segments):
+            if i == 0 or segments[i - 1].cycle_no != seg.cycle_no:
+                previous_actions = []
             seg_progress = 0.38 + (i / max(len(segments), 1)) * 0.37
             await _report(
                 seg_progress,
@@ -179,11 +196,14 @@ class AnalysisPipeline:
                 start_sec=seg.start_sec,
                 end_sec=seg.end_sec,
                 process_name=process_name,
-                overview=overview,
+                overview=overviews[seg.cycle_no],
                 detected_objects=seg_objs,
                 previous_actions=previous_actions,
             )
 
+            result["cycle_no"] = seg.cycle_no
+            if not previous_actions:
+                result["is_same_as_previous"] = False
             segment_results.append(result)
 
             if not result.get("is_same_as_previous"):
@@ -202,15 +222,19 @@ class AnalysisPipeline:
             "phase": "步骤组装与精炼",
         })
 
-        if segment_results:
-            steps = await self.vlm_service.assemble_steps_from_segments(
-                segment_results, process_name, overview,
-            )
-        else:
+        steps = []
+        if not segment_results and len(overviews) == 1:
             logger.warning("无分段结果，回退到全局分析")
             steps = await self._fallback_global_analysis(
-                frames_bgr, extraction, yolo_results, process_name, overview,
+                frames_bgr, extraction, yolo_results, process_name, overviews[1],
             )
+        else:
+            for number, overview in overviews.items():
+                local = [s for s in segment_results if s["cycle_no"] == number]
+                assembled = await self.vlm_service.assemble_steps_from_segments(local, process_name, overview)
+                for step in assembled:
+                    step.update(cycle_no=number, index=len(steps), review_status="pending")
+                    steps.append(step)
 
         if steps:
             await _report(0.86, "步骤视觉证据校验", {

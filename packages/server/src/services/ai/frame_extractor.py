@@ -1,6 +1,7 @@
 """视频关键帧提取与时序动作分割 — 基于 OpenCV 运动分析"""
 
 from dataclasses import dataclass, field
+from statistics import median
 
 import cv2
 import numpy as np
@@ -25,6 +26,7 @@ class ActionSegment:
     keyframes: list[KeyFrame] = field(default_factory=list)
     avg_motion: float = 0.0
     label: str = ""
+    cycle_no: int = 1
 
     @property
     def duration_sec(self) -> float:
@@ -49,6 +51,32 @@ class ExtractionResult:
     motion_profile: list[float] = field(default_factory=list)
     segmentation_mode: str = "motion"
     requires_manual_review: bool = False
+    cycle_cuts: list[float] = field(default_factory=list)
+    cycle_error: str = ""
+
+
+def tray_boundaries(levels: list[float], times: list[float]) -> list[int]:
+    """固定机位、浅色台面上的深色托盘。持续暗化只产生分界候选，不代表装盘完成。"""
+    if len(levels) < 6:
+        return []
+    base = median(levels)
+    threshold = base - max(30.0, 4 * median(abs(x - base) for x in levels))
+    ends = []
+    start = None
+    for i, level in enumerate(levels):
+        if level < threshold:
+            if start is None:
+                start = i
+        elif start is not None:
+            if times[i] - times[start] >= 0.6:
+                if ends and times[start] - times[ends[-1]] < 2:
+                    ends[-1] = i
+                else:
+                    ends.append(i)
+            start = None
+    if start is not None and times[-1] - times[start] >= 0.6:
+        ends.append(len(times) - 1)
+    return ends
 
 
 class FrameExtractor:
@@ -87,7 +115,8 @@ class FrameExtractor:
         self.analysis_max_dim = max(64, int(analysis_max_dim))
         self.keyframe_max_dim = max(self.analysis_max_dim, int(keyframe_max_dim))
 
-    def extract(self, video_path: str) -> ExtractionResult:
+    def extract(self, video_path: str, guide: dict | None = None) -> ExtractionResult:
+        guide = guide or {}
         cap = cv2.VideoCapture(video_path)
         if not cap.isOpened():
             raise ValueError(f"无法打开视频文件: {video_path}")
@@ -170,6 +199,43 @@ class FrameExtractor:
             segmentation_mode = "uniform_fallback"
             result.requires_manual_review = True
 
+        if guide.get("cycle_cuts") or guide.get("tray_roi"):
+            times = [t for _, t, _ in sampled_frames]
+            if guide.get("cycle_cuts"):
+                cuts = [min(range(len(times)), key=lambda i: abs(times[i] - t)) for t in guide["cycle_cuts"]]
+                if any(t >= duration_sec - 0.5 for t in guide["cycle_cuts"]) or len(set(cuts)) != len(cuts):
+                    raise ValueError("分界时间应位于视频内，最后一件须保留完整片段")
+            else:
+                h, w = sampled_frames[0][2].shape[:2]
+                x1, y1, x2, y2 = [round(p * size / 100) for p, size in zip(guide["tray_roi"], (w, h, w, h))]
+                if x2 - x1 < 3 or y2 - y1 < 3:
+                    raise ValueError("托盘检测区域过小，请扩大区域")
+                levels = [float(np.mean(frame[y1:y2, x1:x2])) for _, _, frame in sampled_frames]
+                events = tray_boundaries(levels, times)
+                # 最后一次放盘只封闭末件；长尾或缺失结束事件不能推断为完整周期。
+                if not 2 <= len(events) <= 20 or times[-1] - times[events[-1]] > 5:
+                    result.cycle_error = "未检测到可靠的重复装盘和末件边界，请改用手动分界重新学习"
+                    cuts = []
+                else:
+                    cuts = events[:-1]
+            result.cycle_cuts = [round(times[i], 2) for i in cuts]
+            result.requires_manual_review = True
+            # 在抽取高清帧之前按周期重新建段，避免前件的结束帧进入后件或反向串用。
+            starts = {s.start_sec for s in segments}
+            indices = {i for i, t in enumerate(times) if round(t, 2) in starts}
+            parts = []
+            for cycle, (lo, hi) in enumerate(zip([0, *cuts], [*cuts, len(times)]), 1):
+                if hi - lo < 2:
+                    raise ValueError("候选周期过短，请手动校正分界")
+                edges = [0, *sorted(i - lo for i in indices if lo + 1 < i < hi - 2), hi - lo - 1]
+                group = self._build_segments(sampled_frames[lo:hi], edges, fps, smoothed[lo:hi])
+                for segment in group:
+                    segment.cycle_no = cycle
+                    segment.segment_id = len(parts)
+                    for frame in segment.keyframes:
+                        frame.segment_id = segment.segment_id
+                    parts.append(segment)
+            segments = parts
         self._hydrate_keyframes(video_path, segments)
         result.segments = segments
         result.segmentation_mode = segmentation_mode

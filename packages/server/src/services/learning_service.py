@@ -13,6 +13,7 @@ from src.core.database import async_session_factory
 from src.models.learning_task import LearningTask
 from src.models.sop import SOPTemplate
 from src.services.ai.analysis_pipeline import AnalysisPipeline
+from src.services.learning_checks import cycle_check, invalid_evidence, reviewed_edits
 
 
 QUALITY_MIN_CONFIDENCE = 0.65
@@ -22,11 +23,19 @@ QUALITY_MAX_STEP_SPAN_RATIO = 0.6
 # 动作段合并成步骤的比例上限，以及触发该检查所需的最少段数
 QUALITY_MAX_MERGE_RATIO = 3.0
 QUALITY_MERGE_CHECK_MIN_SEGMENTS = 3
-GENERIC_CONTEXT_VALUES = {
-    "测试", "测试1", "测试2", "test", "demo", "sample", "验证", "演示", "试验", "1", "2", "3"
-}
+GENERIC_CONTEXT_VALUES = {"测试", "测试1", "测试2", "test", "demo", "sample", "验证", "演示", "试验", "1", "2", "3"}
 SCENE_NOISE_OBJECTS = {
-    "person", "chair", "cell phone", "laptop", "keyboard", "mouse", "monitor", "桌子", "椅子", "人", "手"
+    "person",
+    "chair",
+    "cell phone",
+    "laptop",
+    "keyboard",
+    "mouse",
+    "monitor",
+    "桌子",
+    "椅子",
+    "人",
+    "手",
 }
 REVIEW_STATUS_PENDING = "pending"
 REVIEW_STATUS_CONFIRMED = "confirmed"
@@ -53,22 +62,29 @@ class LearningService:
             self._pipeline = AnalysisPipeline()
         return self._pipeline
 
-    async def create_task(self, product_model: str, process_name: str, video_path: str, db: AsyncSession) -> str:
+    async def create_task(
+        self, product_model: str, process_name: str, video_path: str, db: AsyncSession,
+        guide: dict | None = None, *, source_only: bool = False,
+    ) -> str:
         task_id = str(uuid.uuid4())
         task = LearningTask(
             task_id=task_id,
             product_model=product_model,
             process_name=process_name,
             video_path=video_path,
-            status="queued",
+            analysis_detail={"guide": guide or {}, "learning_version": 2},
+            status="source" if source_only else "queued",
+            # 兼容尚未升级时间默认值的旧 SQLite 库。
+            created_at=datetime.now(timezone.utc),
             progress=0.0,
         )
         db.add(task)
         await db.commit()
-        await db.refresh(task)
-
-        asyncio.create_task(self._run_analysis_background(task_id))
         return task_id
+
+    def start_analysis(self, task_id: str) -> None:
+        """仅在任务提交成功后调度，分析失败不应触发视频回收。"""
+        asyncio.create_task(self._run_analysis_background(task_id))
 
     async def _run_analysis_background(self, task_id: str) -> None:
         """Run analysis in background with separate DB session."""
@@ -77,6 +93,7 @@ class LearningService:
                 await self._run_analysis(task_id, db)
             except Exception as e:
                 logger.exception("分析任务失败 {}: {}", task_id, e)
+                await db.rollback()
                 result = await db.execute(select(LearningTask).where(LearningTask.task_id == task_id))
                 task = result.scalar_one_or_none()
                 if task:
@@ -115,6 +132,7 @@ class LearningService:
             video_minio_path=task.video_path,
             process_name=task.process_name,
             progress_cb=progress_callback,
+            guide=(task.analysis_detail or {}).get("guide") or {},
         )
 
         task.progress = 1.0
@@ -156,24 +174,29 @@ class LearningService:
         task.error_message = ""
         task.completed_at = None
         task.analysis_detail = {
-            **(task.analysis_detail or {}),
+            "guide": (task.analysis_detail or {}).get("guide") or {},
+            "learning_version": 2,
             "phase": "重新排队",
             "retry_at": datetime.now(timezone.utc).isoformat(),
         }
         await db.commit()
         await db.refresh(task)
-        asyncio.create_task(self._run_analysis_background(task_id))
+        self.start_analysis(task_id)
         return task
 
     async def list_tasks(self, db: AsyncSession, skip: int = 0, limit: int = 20) -> tuple[list[LearningTask], int]:
         from sqlalchemy import func as sqlfunc
 
-        count_r = await db.execute(select(sqlfunc.count(LearningTask.id)))
+        # 纯工位回放素材不排队、不触发 VLM，也不混入 AI 草稿列表。
+        visible = LearningTask.status != "source"
+        count_r = await db.execute(select(sqlfunc.count(LearningTask.id)).where(visible))
         total = count_r.scalar_one()
-        result = await db.execute(select(LearningTask).order_by(LearningTask.id.desc()).offset(skip).limit(limit))
+        result = await db.execute(select(LearningTask).where(visible).order_by(LearningTask.id.desc()).offset(skip).limit(limit))
         return list(result.scalars().all()), total
 
-    async def update_steps(self, task_id: str, steps: list[dict[str, Any]], db: AsyncSession) -> LearningTask:
+    async def update_steps(
+        self, task_id: str, steps: list[dict[str, Any]], db: AsyncSession, *, boundaries_confirmed: bool = False,
+    ) -> LearningTask:
         result = await db.execute(select(LearningTask).where(LearningTask.task_id == task_id))
         task = result.scalar_one_or_none()
         if not task:
@@ -182,11 +205,14 @@ class LearningService:
             raise ValueError("任务已确认，无法编辑步骤")
         if task.status not in {"completed", "needs_review"}:
             raise ValueError(f"任务状态 {task.status} 不支持编辑步骤")
+        if task.steps or (task.analysis_detail or {}).get("learning_version") or (task.analysis_detail or {}).get("quality"):
+            steps = reviewed_edits(task.steps or [], steps)
         normalized_steps = self._prepare_steps_for_review(steps, manual_reviewed=True)
         task.steps = normalized_steps
         analysis_detail = {
             **(task.analysis_detail or {}),
-            "phase": "人工复核完成",
+            "boundaries_confirmed": boundaries_confirmed,
+            "phase": "已保存复核意见",
         }
         quality = self._evaluate_quality(
             normalized_steps,
@@ -224,7 +250,16 @@ class LearningService:
         if isinstance(quality, dict) and not quality.get("passed", False):
             raise ValueError("学习结果质量评估未通过，请复核步骤后再生成模板")
 
-        template_steps = self._build_template_steps(task.steps or [])
+        # 旧任务可能保存过宽松规则的通过结果。生成前始终使用当前规则重新评估。
+        reviewed = self._prepare_steps_for_review(task.steps, manual_reviewed=True)
+        current = self._evaluate_quality(
+            reviewed, task.analysis_detail, manual_reviewed=True,
+            product_model=task.product_model, process_name=task.process_name,
+        )
+        if not current["passed"]:
+            raise ValueError("当前证据或周期核对未通过，请重新复核后生成模板")
+        # 多周期是同一工序的重复观察，模板仅保留核对一致后的第一周期。
+        template_steps = self._build_template_steps([s for s in reviewed if s.get("cycle_no", 1) == 1])
         if not template_steps:
             raise ValueError("没有已确认的有效步骤，无法生成模板")
 
@@ -270,10 +305,18 @@ class LearningService:
                 status = REVIEW_STATUS_PENDING
             step["review_status"] = status
 
-            evidence_status = str(step.get("evidence_status") or "").strip()
-            if evidence_status not in {EVIDENCE_STATUS_SUPPORTED, EVIDENCE_STATUS_WEAK, EVIDENCE_STATUS_MISSING}:
-                evidence_status = cls._infer_evidence_status(step)
-            step["evidence_status"] = evidence_status
+            if invalid_evidence(step):
+                step.update(
+                    evidence_status=EVIDENCE_STATUS_MISSING, grounding_supported=False,
+                    grounding_confidence=0.0, ok_criteria="", ng_criteria="",
+                    grounding_issue="动作证据不足，不能据此判定 OK/NG。请重分析或忽略无关片段。",
+                )
+                if status == REVIEW_STATUS_CONFIRMED:
+                    status = step["review_status"] = REVIEW_STATUS_NEEDS_REWORK
+            elif step.get("segment_ids") or step.get("grounding_supported") is not None:
+                step["evidence_status"] = cls._infer_evidence_status(step)
+            elif step.get("evidence_status") not in {EVIDENCE_STATUS_SUPPORTED, EVIDENCE_STATUS_WEAK}:
+                step["evidence_status"] = cls._infer_evidence_status(step)
 
             step["confirmation_note"] = str(step.get("confirmation_note") or "").strip()
             step["human_reviewed"] = status in {
@@ -316,15 +359,13 @@ class LearningService:
             "grounding_issue",
             "source_confidence",
             "segment_ids",
+            "cycle_no",
+            "observed_name",
         }
         for step in steps:
             if step.get("review_status") != REVIEW_STATUS_CONFIRMED:
                 continue
-            item = {
-                key: value
-                for key, value in step.items()
-                if key not in review_only_keys
-            }
+            item = {key: value for key, value in step.items() if key not in review_only_keys}
             item["index"] = len(template_steps)
             template_steps.append(item)
         return template_steps
@@ -340,10 +381,7 @@ class LearningService:
     ) -> dict[str, Any]:
         """评估学习结果是否适合直接生成 SOP 模板。"""
         steps = steps or []
-        active_steps = [
-            s for s in steps
-            if s.get("review_status") != REVIEW_STATUS_IGNORED
-        ]
+        active_steps = [s for s in steps if s.get("review_status") != REVIEW_STATUS_IGNORED]
         detail = analysis_detail or {}
         candidate_step_count = len(steps)
         ignored_step_count = candidate_step_count - len(active_steps)
@@ -353,7 +391,9 @@ class LearningService:
         confidence_raw = detail.get("confidence")
         confidence = float(confidence_raw) if isinstance(confidence_raw, int | float) else None
         segmentation_mode = str(detail.get("segmentation_mode") or "")
-        reference_frame_count = sum(1 for s in active_steps if s.get("reference_frame_b64") or s.get("reference_frame_url"))
+        reference_frame_count = sum(
+            1 for s in active_steps if s.get("reference_frame_b64") or s.get("reference_frame_url")
+        )
         grounding_confidences: list[float] = []
         for step in active_steps:
             raw = step.get("grounding_confidence")
@@ -361,14 +401,8 @@ class LearningService:
                 grounding_confidences.append(float(raw))
         unsupported_grounding_count = sum(1 for s in active_steps if s.get("grounding_supported") is False)
         low_grounding_count = sum(1 for v in grounding_confidences if v < QUALITY_MIN_CONFIDENCE)
-        confirmed_step_count = sum(
-            1 for s in active_steps
-            if s.get("review_status") == REVIEW_STATUS_CONFIRMED
-        )
-        needs_rework_count = sum(
-            1 for s in active_steps
-            if s.get("review_status") == REVIEW_STATUS_NEEDS_REWORK
-        )
+        confirmed_step_count = sum(1 for s in active_steps if s.get("review_status") == REVIEW_STATUS_CONFIRMED)
+        needs_rework_count = sum(1 for s in active_steps if s.get("review_status") == REVIEW_STATUS_NEEDS_REWORK)
         unconfirmed_step_count = max(0, step_count - confirmed_step_count)
         max_step_span_ratio = 0.0
         if duration_sec > 0:
@@ -395,11 +429,32 @@ class LearningService:
         missing_criteria_count = sum(
             1
             for s in active_steps
-            if not str(s.get("ok_criteria") or "").strip()
-            or not str(s.get("ng_criteria") or "").strip()
+            if not str(s.get("ok_criteria") or "").strip() or not str(s.get("ng_criteria") or "").strip()
         )
         if missing_criteria_count:
             add_issue("missing_criteria", f"{missing_criteria_count} 个步骤缺少 OK/NG 判定标准", "error")
+
+        missing = sum(invalid_evidence(s) for s in active_steps)
+        if missing:
+            add_issue("missing_evidence", f"{missing} 个步骤无法确认动作或证据缺失，不能直接确认", "error")
+        if any(s.get("evidence_status") == "weak" or (
+            s.get("segment_ids") and not (s.get("reference_frame_b64") or s.get("reference_frame_url"))
+        ) for s in active_steps):
+            add_issue("weak_evidence", "有效步骤中存在弱证据，请重新分析或忽略无关片段", "error")
+        if any(len(s.get("segment_ids") or []) > 2 for s in steps):
+            add_issue("unsafe_merge", "单步合并了三个及以上动作段，请按周期重新分析", "error")
+        if any(
+            str(s.get("ok_criteria", "")).strip() == str(s.get("ng_criteria", "")).strip()
+            or "无明显变化" in str(s.get("ok_criteria", ""))
+            or "无法确认" in str(s.get("ok_criteria", ""))
+            for s in active_steps if s.get("ok_criteria")
+        ):
+            add_issue("invalid_criteria", "判据不能相同，也不能以动作不明或姿态不变判为合格", "error")
+        cycles, problems = cycle_check(active_steps, detail)
+        for problem in dict.fromkeys(problems):
+            add_issue("cycle_check", problem, "error")
+        if (detail.get("guide") or {}).get("scan_required"):
+            add_issue("scan_receipt", "学习只核对扫码动作，扫码成功须另核工单及设备回执", "info")
 
         if confidence is not None and confidence < QUALITY_MIN_CONFIDENCE:
             add_issue(
@@ -416,8 +471,7 @@ class LearningService:
         if duration_sec > 0 and max_step_span_ratio >= QUALITY_MAX_STEP_SPAN_RATIO:
             add_issue(
                 "step_spans_whole_video",
-                f"单个步骤覆盖了全片 {max_step_span_ratio * 100:.0f}% 的时长，"
-                "可能把多个动作并成了一步",
+                f"单个步骤覆盖了全片 {max_step_span_ratio * 100:.0f}% 的时长，可能把多个动作并成了一步",
             )
 
         if (
@@ -427,8 +481,7 @@ class LearningService:
         ):
             add_issue(
                 "over_merged_segments",
-                f"{segments_count} 个动作段被合并成 {step_count} 个步骤，"
-                "合并可能过度，建议确认是否漏掉了动作",
+                f"{segments_count} 个动作段被合并成 {step_count} 个步骤，合并可能过度，建议确认是否漏掉了动作",
             )
 
         if segmentation_mode == "uniform_fallback":
@@ -449,7 +502,10 @@ class LearningService:
             add_issue("ungrounded_steps", f"{unsupported_grounding_count} 个步骤缺少连续画面证据支持")
 
         if low_grounding_count:
-            add_issue("low_grounding_confidence", f"{low_grounding_count} 个步骤视觉证据置信度低于 {QUALITY_MIN_CONFIDENCE:.2f}")
+            add_issue(
+                "low_grounding_confidence",
+                f"{low_grounding_count} 个步骤视觉证据置信度低于 {QUALITY_MIN_CONFIDENCE:.2f}",
+            )
 
         if needs_rework_count:
             add_issue("step_marked_needs_rework", f"{needs_rework_count} 个步骤被标记为需重新分析", "error")
@@ -464,23 +520,18 @@ class LearningService:
         if normalized_context & GENERIC_CONTEXT_VALUES:
             add_issue("generic_context", "产品型号或工序名称过于泛化，无法确认学习视频是否匹配真实作业")
 
-        required_objects = sorted({
-            str(obj).strip()
-            for step in active_steps
-            for obj in (step.get("required_objects") or [])
-            if str(obj).strip()
-        })
+        required_objects = sorted(
+            {
+                str(obj).strip()
+                for step in active_steps
+                for obj in (step.get("required_objects") or [])
+                if str(obj).strip()
+            }
+        )
         noise_objects = [obj for obj in required_objects if obj.lower() in SCENE_NOISE_OBJECTS]
         if noise_objects:
             add_issue("scene_noise_objects", f"必选对象包含现场背景物体：{', '.join(noise_objects[:6])}")
 
-        hard_codes = {
-            "empty_steps",
-            "missing_step_name",
-            "missing_criteria",
-            "step_confirmation_required",
-            "step_marked_needs_rework",
-        }
         reviewable_codes = {
             "low_confidence",
             "few_steps_for_duration",
@@ -495,8 +546,7 @@ class LearningService:
             "adaptive_segmentation_used",
         }
         blocking_issues = [
-            i for i in issues
-            if i["code"] in hard_codes or (i["code"] in reviewable_codes and not manual_reviewed)
+            i for i in issues if i["severity"] == "error" or (i["code"] in reviewable_codes and not manual_reviewed)
         ]
 
         score = 1.0
@@ -513,6 +563,7 @@ class LearningService:
             "score": score,
             "manual_reviewed": manual_reviewed,
             "issues": issues,
+            "cycles": cycles,
             "metrics": {
                 "step_count": step_count,
                 "candidate_step_count": candidate_step_count,
@@ -547,6 +598,7 @@ class LearningService:
             try:
                 from src.services.storage_service import get_storage_service, resolve_minio_bucket_and_object
                 from src.core.config import settings as _s
+
                 storage = get_storage_service()
                 bucket, key = resolve_minio_bucket_and_object(video_path, _s.MINIO_BUCKET_VIDEOS)
                 storage.client.remove_object(bucket, key)

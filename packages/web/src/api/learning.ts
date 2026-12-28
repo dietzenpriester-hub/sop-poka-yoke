@@ -2,6 +2,7 @@ import api, { apiUpload } from "./index";
 
 export interface LearningStep {
   index: number;
+  cycle_no?: number;
   name: string;
   description: string;
   required_objects: string[];
@@ -49,16 +50,22 @@ export interface LearningTaskListResult {
 }
 
 export const learningApi = {
-  uploadVideo: (formData: FormData, productModel: string, processName: string) =>
+  uploadVideo: (formData: FormData, productModel: string, processName: string, onProgress?: (percent: number) => void) =>
     apiUpload.post<{ task_id: string; status: string }>(
       `/learning/upload-video?product_model=${encodeURIComponent(productModel)}&process_name=${encodeURIComponent(processName)}`,
-      formData
+      formData,
+      {
+        timeout: 60 * 60 * 1000,
+        onUploadProgress: ({ loaded, total }) => {
+          if (total) onProgress?.(Math.min(100, Math.floor((loaded / total) * 100)));
+        },
+      }
     ),
   listTasks: (params?: { skip?: number; limit?: number }) =>
     api.get<LearningTaskListResult>("/learning/tasks", { params }),
   getTask: (taskId: string) => api.get<LearningTask>(`/learning/task/${taskId}`),
-  updateSteps: (taskId: string, steps: LearningStep[]) =>
-    api.put(`/learning/task/${taskId}/steps`, { steps }),
+  updateSteps: (taskId: string, steps: LearningStep[], boundariesConfirmed = false) =>
+    api.put(`/learning/task/${taskId}/steps`, { steps, boundaries_confirmed: boundariesConfirmed }),
   confirmTask: (taskId: string) =>
     api.post<{ template_id: number; name: string; step_count: number }>(`/learning/task/${taskId}/confirm`),
   retryTask: (taskId: string) => api.post<LearningTask>(`/learning/task/${taskId}/retry`),

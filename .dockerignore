@@ -28,6 +28,7 @@ logs/
 backups/
 models/
 eval/
+!eval/eyewear_9821.json
 e2e/
 *.pt
 *.onnx

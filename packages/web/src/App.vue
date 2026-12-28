@@ -42,7 +42,7 @@ const allMenuItems: MenuItem[] = [
   { path: "/", label: "实时监控", icon: Monitor },
   { path: "/live", label: "作业检测", icon: Aim },
   { path: "/sop", label: "SOP 配置", icon: Setting },
-  { path: "/learning", label: "标准学习", icon: Reading },
+  { path: "/learning", label: "工位验证与学习", icon: Reading },
   { path: "/stations", label: "工位管理", icon: Platform },
   { path: "/workorders", label: "工单管理", icon: List },
   { path: "/material-check", label: "物料校验", icon: Box },

@@ -19,6 +19,8 @@ import httpx
 import numpy as np
 from loguru import logger
 
+from src.services.learning_checks import unknown_action
+
 
 class VLMService:
     """通过 Ollama HTTP API 调用视觉语言模型，分析制造操作视频帧。"""
@@ -68,6 +70,7 @@ class VLMService:
         self,
         frames: list[np.ndarray],
         process_name: str,
+        standard_image: str = "",
     ) -> str:
         """发送少量帧，获取工序整体概览描述。"""
         images_b64 = [self._encode_frame(f) for f in frames[:5]]
@@ -83,6 +86,9 @@ class VLMService:
             "用简洁的中文回答。"
         )
 
+        if standard_image:
+            images_b64.append(standard_image)
+            prompt += "\n最后一张是用户提供的成品参考图，不属于录像，不得据此认定动作发生、数量正确或装配合格。"
         return await self._chat(prompt, images_b64)
 
     async def analyze_segment(
@@ -282,7 +288,7 @@ class VLMService:
         try:
             raw = await self._chat(prompt, [])
             steps = self._parse_steps_json(raw)
-            if steps:
+            if steps and len(steps) == len(merged):
                 for i, step in enumerate(steps):
                     step["index"] = i
                     step.setdefault("timeout_seconds", 30)
@@ -290,12 +296,11 @@ class VLMService:
                     step.setdefault("ok_criteria", "")
                     step.setdefault("ng_criteria", "")
                     step.setdefault("reference_frame_url", "")
-                    if i < len(merged):
-                        step.setdefault("segment_ids", merged[i].get("segment_ids", []))
-                        step.setdefault("source_confidence", merged[i].get("confidence", 0.0))
-                    if "start_sec" not in step and i < len(merged):
-                        step["start_sec"] = merged[i]["start_sec"]
-                        step["end_sec"] = merged[i]["end_sec"]
+                    source = merged[i]
+                    step.update(segment_ids=source["segment_ids"], source_confidence=source["confidence"],
+                                start_sec=source["start_sec"], end_sec=source["end_sec"])
+                    if unknown_action(source["action"]):
+                        step["name"] = "无法确认动作"
                 return steps
         except Exception as e:
             logger.warning("步骤组装 VLM 调用失败: {}", e)
@@ -327,11 +332,11 @@ class VLMService:
                 segment_ranges.append(f"{seg.start_sec:.1f}s~{seg.end_sec:.1f}s")
 
             grounded = dict(step)
-            if not frames:
+            if not frames or unknown_action(str(step.get("name") or "")):
                 grounded_steps.append(self._build_ungrounded_step(
                     grounded,
                     confidence=0.3,
-                    issue="缺少对应片段关键帧，无法校验该步骤是否真实可见",
+                    issue="缺少明确动作或对应片段关键帧，不能生成判据",
                 ))
                 continue
 
@@ -462,8 +467,8 @@ class VLMService:
         grounded["description"] = "关键帧缺少连续动作证据，系统无法确认该步骤。"
         grounded["action_type"] = "other"
         grounded["required_objects"] = []
-        grounded["ok_criteria"] = "视觉证据不足，需人工确认该步骤是否成立。"
-        grounded["ng_criteria"] = "视觉证据不足，无法自动生成 NG 判定。"
+        grounded["ok_criteria"] = ""
+        grounded["ng_criteria"] = ""
         grounded["grounding_supported"] = False
         grounded["grounding_confidence"] = round(max(0.0, min(0.45, confidence)), 2)
         grounded["grounding_issue"] = issue
@@ -503,12 +508,14 @@ class VLMService:
             confidence = 0.0
         confidence = max(0.0, min(1.0, confidence))
         has_result_description = isinstance(result.get("description"), str) and bool(result["description"].strip())
+        if unknown_action(str(grounded.get("name") or "")) or unknown_action(str(step.get("name") or "")):
+            return VLMService._build_ungrounded_step(grounded, 0.0, "无法确认动作，不能生成判据")
         if not supported:
             confidence = min(confidence, 0.45)
             grounded["name"] = "无法确认动作"
             grounded["action_type"] = "other"
-            grounded["ok_criteria"] = "视觉证据不足，需人工确认该步骤是否成立。"
-            grounded["ng_criteria"] = "视觉证据不足，无法自动生成 NG 判定。"
+            grounded["ok_criteria"] = ""
+            grounded["ng_criteria"] = ""
             if not has_result_description:
                 grounded["description"] = "关键帧缺少连续动作证据，系统无法确认该步骤。"
 
@@ -570,12 +577,20 @@ class VLMService:
 
         merged: list[dict] = []
         for seg in segment_results:
-            if seg.get("is_same_as_previous") and merged:
+            action = str(seg.get("action") or "未知操作").strip()
+            if (seg.get("is_same_as_previous") is True and merged
+                    and not unknown_action(action) and action == merged[-1]["action"]
+                    and merged[-1]["cycle_no"] == seg.get("cycle_no", 1)
+                    and len(merged[-1]["segment_ids"]) < 2
+                    and seg["segment_id"] == merged[-1]["segment_ids"][-1] + 1
+                    and seg["end_sec"] - merged[-1]["start_sec"] <= 15):
                 merged[-1]["end_sec"] = seg["end_sec"]
                 merged[-1]["segment_ids"].append(seg["segment_id"])
+                merged[-1]["confidence"] = min(merged[-1]["confidence"], seg.get("confidence", 0))
             else:
                 merged.append({
-                    "action": seg.get("action", "未知操作"),
+                    "action": action,
+                    "cycle_no": seg.get("cycle_no", 1),
                     "description": seg.get("description", ""),
                     "start_sec": seg.get("start_sec", 0),
                     "end_sec": seg.get("end_sec", 0),
@@ -604,6 +619,7 @@ class VLMService:
                 "start_sec": m["start_sec"],
                 "end_sec": m["end_sec"],
                 "segment_ids": m.get("segment_ids", []),
+                "source_confidence": m.get("confidence", 0),
             })
         return steps
 

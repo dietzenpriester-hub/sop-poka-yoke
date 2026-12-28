@@ -1,9 +1,21 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted } from "vue";
+import axios from "axios";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { learningApi, type LearningTask, type LearningStep } from "@/api/learning";
 import { parseErrorMsg } from "@/utils/httpError";
 import { formatDateTime } from "@/utils/date";
+import LearningGuideFields from "./LearningGuideFields.vue";
+import EyewearTrial from "./EyewearTrial.vue";
+import { getJwtRole } from "@/utils/jwt";
+import { useAuthStore } from "@/stores/auth";
+
+const auth = useAuthStore();
+const isAdmin = computed(() => getJwtRole(auth.token ?? "") === "admin");
+const section = ref(isAdmin.value ? "trial" : "draft");
+watch(section, value => {
+  if (value === "draft") void loadTasks();
+});
 
 function isAnalysisRunning(status: string): boolean {
   return !["completed", "failed", "confirmed", "needs_review"].includes(status);
@@ -129,6 +141,7 @@ function evidenceStatusTagType(status: EvidenceStatus): "info" | "success" | "wa
 }
 
 function groundingConfidenceText(step: LearningStep): string {
+  if (step.evidence_status === "missing") return "";
   if (typeof step.grounding_confidence !== "number") return "";
   return `${Math.round(step.grounding_confidence * 100)}%`;
 }
@@ -148,6 +161,7 @@ function normalizeStep(raw: Record<string, unknown>, index: number): LearningSte
   const segment_ids = Array.isArray(seg_ids) ? seg_ids.map(Number) : [];
   return {
     index: typeof raw.index === "number" ? raw.index : index,
+    cycle_no: typeof raw.cycle_no === "number" ? raw.cycle_no : 1,
     name: typeof raw.name === "string" ? raw.name : "",
     description: typeof raw.description === "string" ? raw.description : "",
     required_objects,
@@ -195,13 +209,30 @@ const total = ref(0);
 const productModel = ref("");
 const processName = ref("");
 const uploadLoading = ref(false);
+const uploadPercent = ref(0);
+const uploadError = ref("");
+const guideFields = ref<InstanceType<typeof LearningGuideFields>>();
 const fileInputRef = ref<HTMLInputElement>();
 const selectedFile = ref<File | null>(null);
+const needsEncoding = computed(() => {
+  const file = selectedFile.value;
+  return file && (file.type !== "video/mp4" || file.size > 100 * 1024 ** 2);
+});
 
 const detailVisible = ref(false);
 const detailLoading = ref(false);
 const currentTask = ref<LearningTask | null>(null);
 const editingSteps = ref<LearningStep[]>([]);
+const boundariesConfirmed = ref(false);
+const savedReview = ref("");
+type Cycle = { cycle_no: number; start: number; end: number; actions: string[]; missing: string[] };
+const cycles = computed(() => (qualityReport(currentTask.value)?.cycles ?? []) as Cycle[]);
+const guideInfo = computed(() => (currentTask.value?.analysis_detail?.guide ?? {}) as {
+  product_type?: string; material?: string; quantity?: number; focus?: string;
+  required_actions?: string[]; scan_required?: boolean; standard_image?: string;
+  tray_roi?: number[]; cycle_cuts?: number[];
+});
+const reviewSignature = computed(() => JSON.stringify([editingSteps.value, boundariesConfirmed.value]));
 const stepsSaving = ref(false);
 const confirmLoading = ref(false);
 const retryLoading = ref(false);
@@ -239,6 +270,8 @@ async function loadTaskDetail(taskId: string) {
     editingSteps.value = (data.steps || []).map((s, i) =>
       normalizeStep(s as unknown as Record<string, unknown>, i)
     );
+    boundariesConfirmed.value = data.analysis_detail?.boundaries_confirmed === true;
+    savedReview.value = reviewSignature.value;
   } catch (e) {
     if (reqId !== detailReqId) return;
     ElMessage.error(parseErrorMsg(e, "加载任务详情失败"));
@@ -300,7 +333,7 @@ watch(
 );
 
 onMounted(() => {
-  void loadTasks();
+  if (section.value === "draft") void loadTasks();
 });
 
 onUnmounted(() => {
@@ -309,12 +342,32 @@ onUnmounted(() => {
 
 function onFileSelected(event: Event) {
   const input = event.target as HTMLInputElement;
-  if (input.files && input.files.length > 0) {
-    selectedFile.value = input.files[0];
+  const file = input.files?.[0];
+  if (!file) return;
+  uploadError.value = "";
+  if (!file.type.startsWith("video/")) uploadError.value = "请选择视频文件，推荐 MP4 或 MOV";
+  else if (!file.size) uploadError.value = "视频文件为空，请重新选择";
+  else if (file.size > 5 * 1024 ** 3) uploadError.value = "视频不能超过 5 GB，请缩短视频后重试";
+  if (uploadError.value) {
+    input.value = "";
+    selectedFile.value = null;
+    return;
   }
+  selectedFile.value = file;
+}
+
+function uploadFailure(error: unknown): string {
+  if (!axios.isAxiosError(error)) return "上传未完成，请检查任务列表后重试";
+  const status = error.response?.status;
+  if (status === 413) return parseErrorMsg(error, "上传大小超过网关限制，请压缩视频或联系管理员");
+  if (status === 504 || error.code === "ECONNABORTED")
+    return parseErrorMsg(error, "等待服务端处理超时，请先刷新任务列表，避免重复上传");
+  if (!status) return "网络连接中断，请检查网络并刷新任务列表，确认是否已创建任务";
+  return parseErrorMsg(error, `上传失败（HTTP ${status}），请联系管理员检查学习服务`);
 }
 
 async function submitUpload() {
+  if (uploadLoading.value) return;
   if (!productModel.value.trim() || !processName.value.trim()) {
     ElMessage.warning("请填写产品型号和工序名称");
     return;
@@ -323,17 +376,22 @@ async function submitUpload() {
     ElMessage.warning("请选择视频文件");
     return;
   }
-  uploadLoading.value = true;
   const formData = new FormData();
+  uploadError.value = guideFields.value?.appendTo(formData) ?? "";
+  if (uploadError.value) return;
+  uploadLoading.value = true;
+  uploadPercent.value = 0;
   formData.append("video", selectedFile.value);
   try {
-    await learningApi.uploadVideo(formData, productModel.value.trim(), processName.value.trim());
+    await learningApi.uploadVideo(formData, productModel.value.trim(), processName.value.trim(), (percent) => {
+      uploadPercent.value = percent;
+    });
     ElMessage.success("视频已上传，分析任务已排队");
     selectedFile.value = null;
     if (fileInputRef.value) fileInputRef.value.value = "";
     await loadTasks();
   } catch (e) {
-    ElMessage.error(parseErrorMsg(e, "上传失败"));
+    uploadError.value = uploadFailure(e);
   } finally {
     uploadLoading.value = false;
   }
@@ -379,7 +437,8 @@ const allActiveStepsConfirmed = computed(() =>
 
 const canConfirmSteps = computed(() => {
   const t = currentTask.value;
-  return Boolean(t && t.status === "completed" && allActiveStepsConfirmed.value);
+  return Boolean(t && t.status === "completed" && allActiveStepsConfirmed.value && !weakEvidenceCount.value
+    && reviewSignature.value === savedReview.value && qualityReport(t)?.passed === true);
 });
 
 const canRetryAnalysis = computed(() => {
@@ -395,7 +454,7 @@ async function saveSteps() {
   if (!currentTask.value) return;
   stepsSaving.value = true;
   try {
-    await learningApi.updateSteps(currentTask.value.task_id, editingSteps.value);
+    await learningApi.updateSteps(currentTask.value.task_id, editingSteps.value, boundariesConfirmed.value);
     ElMessage.success("步骤已保存");
     await loadTaskDetail(currentTask.value.task_id);
     await loadTasks(false);
@@ -458,7 +517,7 @@ async function retryAnalysis() {
 
 function analysisDetailEntries(task: LearningTask): { key: string; value: string }[] {
   const d = task.analysis_detail || {};
-  return Object.entries(d).map(([k, v]) => ({
+  return Object.entries(d).filter(([key]) => !["guide", "quality"].includes(key)).map(([k, v]) => ({
     key: k,
     value: typeof v === "object" ? JSON.stringify(v) : String(v),
   }));
@@ -468,10 +527,16 @@ function analysisDetailEntries(task: LearningTask): { key: string; value: string
 <template>
   <div class="sop-learning-page">
     <div class="page-header">
-      <h2>SOP 标准作业学习</h2>
+      <h2>工位验证与标准学习</h2>
     </div>
+    <el-tabs v-if="isAdmin" v-model="section" class="learning-sections">
+      <el-tab-pane label="工位验证" name="trial" />
+      <el-tab-pane label="AI 辅助草稿" name="draft" />
+    </el-tabs>
+    <EyewearTrial v-if="isAdmin" v-show="section === 'trial'" />
+    <section v-show="section === 'draft'">
     <p class="page-desc">
-      上传标准作业视频 → AI 自动分割动作段 → 逐段识别并生成 SOP → 人工审核与确认
+      根据视频整理候选步骤，人工确认后只生成未启用草稿。动作描述不能代替产品检测。
     </p>
 
     <el-card class="section-card" shadow="never">
@@ -523,27 +588,36 @@ function analysisDetailEntries(task: LearningTask): { key: string; value: string
 
     <el-card class="section-card" shadow="never">
       <template #header>新建学习任务</template>
-      <el-form label-width="100px" class="upload-form" @submit.prevent>
+      <el-form label-width="100px" class="upload-form" :disabled="uploadLoading" @submit.prevent>
         <el-form-item label="产品型号">
           <el-input v-model="productModel" placeholder="如 PCB-A100" clearable />
         </el-form-item>
         <el-form-item label="工序名称">
           <el-input v-model="processName" placeholder="如 螺丝装配" clearable />
         </el-form-item>
+        <LearningGuideFields ref="guideFields" :disabled="uploadLoading" />
         <el-form-item label="标准视频">
-          <div>
+          <div class="video-picker">
             <input
               ref="fileInputRef"
               type="file"
               accept="video/*"
+              :disabled="uploadLoading"
               style="display: none"
               @change="onFileSelected"
             />
-            <el-button type="primary" :loading="uploadLoading" @click="fileInputRef?.click()">
+            <el-button type="primary" @click="fileInputRef?.click()">
               选择视频文件
             </el-button>
-            <span v-if="selectedFile" style="margin-left: 12px">{{ selectedFile.name }}</span>
-            <div class="el-upload__tip" style="margin-top: 4px">支持常见视频格式，上传后自动进入 AI 分析队列</div>
+            <span v-if="selectedFile" class="video-name">
+              {{ selectedFile.name }}（{{ (selectedFile.size / 1024 ** 2).toFixed(1) }} MB）
+            </span>
+            <div class="el-upload__tip">单个视频最大 5 GB。MOV 或超过 100 MB 的视频将自动转码。</div>
+            <div v-if="uploadLoading" role="status">
+              <el-progress v-if="uploadPercent < 100" :percentage="uploadPercent" />
+              <span v-else>{{ needsEncoding ? "传输完成，正在转码并创建任务，请勿关闭页面" : "传输完成，正在保存并创建任务" }}</span>
+            </div>
+            <div v-if="uploadError" role="alert" class="upload-error">{{ uploadError }}</div>
           </div>
         </el-form-item>
         <el-form-item>
@@ -582,6 +656,14 @@ function analysisDetailEntries(task: LearningTask): { key: string; value: string
             <el-descriptions-item v-if="currentTask.error_message" label="错误信息" :span="2">
               <el-alert type="error" :closable="false" show-icon>{{ currentTask.error_message }}</el-alert>
             </el-descriptions-item>
+            <el-descriptions-item v-if="Object.keys(guideInfo).length" label="工艺引导" :span="2">
+              <div>{{ [guideInfo.product_type, guideInfo.material, guideInfo.quantity ? `每件 ${guideInfo.quantity}` : "", guideInfo.focus].filter(Boolean).join(" · ") }}</div>
+              <div v-if="guideInfo.required_actions?.length">必做顺序：{{ guideInfo.required_actions.join(" → ") }}</div>
+              <div v-if="guideInfo.tray_roi">托盘区域（%）：{{ guideInfo.tray_roi.join("，") }} · 装盘动作须与周期末 5 秒重叠</div>
+              <div v-if="guideInfo.cycle_cuts?.length">手动分界（秒）：{{ guideInfo.cycle_cuts.join("，") }}</div>
+              <div v-if="guideInfo.scan_required">要求扫码，设备成功回执另行核对</div>
+              <img v-if="guideInfo.standard_image" :src="'data:image/jpeg;base64,' + guideInfo.standard_image" width="120" alt="成品参考图，不作为判定证据" />
+            </el-descriptions-item>
             <el-descriptions-item v-if="qualityReport(currentTask)" label="质量评估" :span="2">
               <el-alert
                 :type="qualityAlertType(currentTask)"
@@ -611,6 +693,17 @@ function analysisDetailEntries(task: LearningTask): { key: string; value: string
             </el-descriptions-item>
           </el-descriptions>
 
+          <section v-if="cycles.length > 1" class="cycle-review">
+            <h4>逐件核对 · {{ cycles.length }} 个候选周期</h4>
+            <div v-for="c in cycles" :key="c.cycle_no" class="cycle-row">
+              <strong>第 {{ c.cycle_no }} 件 · {{ c.start }}～{{ c.end }} 秒</strong>
+              <div>{{ c.actions.join(" → ") || "暂无证据充分的动作" }}</div>
+              <div v-if="c.missing.length" class="upload-error">缺失或顺序不符：{{ c.missing.join("、") }}</div>
+            </div>
+            <el-checkbox v-model="boundariesConfirmed" :disabled="!canEditSteps">已核对周期分界，确认没有跨件</el-checkbox>
+            <div>保存后重新比对。各件一致时，仅以第一件生成一套未启用草稿。</div>
+          </section>
+
           <el-collapse class="detail-collapse">
             <el-collapse-item title="分析详情" name="analysis">
               <el-descriptions v-if="analysisDetailEntries(currentTask).length" :column="1" border size="small">
@@ -636,7 +729,7 @@ function analysisDetailEntries(task: LearningTask): { key: string; value: string
             title="候选步骤需逐步复核后才能生成模板"
           />
           <el-timeline v-if="editingSteps.length">
-            <el-timeline-item v-for="(step, idx) in editingSteps" :key="idx" :timestamp="`#${idx + 1}`" placement="top">
+            <el-timeline-item v-for="(step, idx) in editingSteps" :key="idx" :timestamp="cycles.length > 1 ? `第 ${step.cycle_no} 件 · #${idx + 1}` : `#${idx + 1}`" placement="top">
               <el-card shadow="hover" class="step-card">
                 <div class="step-card-body">
                   <div v-if="step.reference_frame_b64" class="step-ref-frame">
@@ -669,7 +762,7 @@ function analysisDetailEntries(task: LearningTask): { key: string; value: string
                       <el-form-item label="复核结论">
                         <el-radio-group v-model="step.review_status">
                           <el-radio-button label="pending">待确认</el-radio-button>
-                          <el-radio-button label="confirmed">已确认</el-radio-button>
+                          <el-radio-button label="confirmed" :disabled="step.evidence_status !== 'supported' || step.segment_ids.length > 2">已确认</el-radio-button>
                           <el-radio-button label="needs_rework">需重分析</el-radio-button>
                           <el-radio-button label="ignored">忽略</el-radio-button>
                         </el-radio-group>
@@ -691,7 +784,8 @@ function analysisDetailEntries(task: LearningTask): { key: string; value: string
                         </el-select>
                       </el-form-item>
                       <el-form-item label="超时 (秒)">
-                        <el-input-number v-model="step.timeout_seconds" :min="1" :max="600" />
+                        <el-input-number v-model="step.timeout_seconds" :min="0" :max="600" />
+                        <span>0 表示未设置节拍限制</span>
                       </el-form-item>
                       <el-form-item label="必选对象">
                         <el-select
@@ -708,10 +802,10 @@ function analysisDetailEntries(task: LearningTask): { key: string; value: string
                         <el-switch v-model="step.is_optional" />
                       </el-form-item>
                       <el-form-item label="OK 判定">
-                        <el-input v-model="step.ok_criteria" type="textarea" :rows="2" placeholder="合格判定标准（如：螺丝完全拧入，与表面齐平）" />
+                        <el-input v-model="step.ok_criteria" :disabled="step.evidence_status === 'missing'" type="textarea" :rows="2" placeholder="合格判定标准（如：螺丝完全拧入，与表面齐平）" />
                       </el-form-item>
                       <el-form-item label="NG 判定">
-                        <el-input v-model="step.ng_criteria" type="textarea" :rows="2" placeholder="不合格判定标准（如：螺丝凸出、歪斜或未拧紧）" />
+                        <el-input v-model="step.ng_criteria" :disabled="step.evidence_status === 'missing'" type="textarea" :rows="2" placeholder="不合格判定标准（如：螺丝凸出、歪斜或未拧紧）" />
                       </el-form-item>
                       <el-form-item label="复核备注">
                         <el-input v-model="step.confirmation_note" type="textarea" :rows="2" />
@@ -744,6 +838,7 @@ function analysisDetailEntries(task: LearningTask): { key: string; value: string
             <span v-if="canEditSteps && !allActiveStepsConfirmed" class="confirm-disabled-tip">
               {{ activeSteps.length - confirmedStepCount }} 个有效步骤待确认
             </span>
+            <span v-else-if="canEditSteps && savedReview !== reviewSignature" class="confirm-disabled-tip">请先保存复核结果</span>
             <el-button
               v-if="canRetryAnalysis"
               type="warning"
@@ -756,6 +851,7 @@ function analysisDetailEntries(task: LearningTask): { key: string; value: string
         </template>
       </div>
     </el-dialog>
+    </section>
   </div>
 </template>
 
@@ -817,6 +913,32 @@ function analysisDetailEntries(task: LearningTask): { key: string; value: string
 
 .upload-form {
   max-width: 560px;
+}
+
+.cycle-review {
+  margin: 16px 0;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.cycle-row {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+
+.video-picker {
+  width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.video-name {
+  margin-left: 8px;
+}
+
+.upload-error {
+  color: var(--el-color-danger);
+  line-height: 1.5;
+  margin-top: 6px;
 }
 
 .task-desc {

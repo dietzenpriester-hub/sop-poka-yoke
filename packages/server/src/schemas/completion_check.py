@@ -10,7 +10,7 @@ class CompletionCheckCreate(BaseModel):
     check_items: list[dict[str, Any]] = []
     completion_photo_url: str = ""
     reference_photo_url: str = ""
-    similarity_score: float = Field(default=0.0, ge=0, le=1)
+    similarity_score: float | None = Field(default=None, ge=0, le=1)
     defects: str = ""
 
 
@@ -21,7 +21,7 @@ class CompletionCheckResponse(BaseModel):
     check_items: list[dict[str, Any]] | None = None
     completion_photo_url: str
     reference_photo_url: str
-    similarity_score: float
+    similarity_score: float | None
     defects: str
     checked_at: datetime
 
