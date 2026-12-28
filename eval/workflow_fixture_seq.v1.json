@@ -5,9 +5,9 @@
     "id": "demo_fixture",
     "revision": "demo-1",
     "steps": [
-      {"step_id": "pick", "capability": "pick", "version": 1, "part_no": "P", "source_slot": "SRC", "slot_id": "SRC", "depends_on": []},
-      {"step_id": "into_fixture", "capability": "place", "version": 1, "part_no": "P", "slot_id": "FIX", "depends_on": ["pick"]},
-      {"step_id": "unload", "capability": "place", "version": 1, "part_no": "P", "slot_id": "OUT", "depends_on": ["into_fixture"]},
+      {"step_id": "pick", "capability": "pick", "version": 1, "part_no": "P", "source_slot": "SRC", "slot_id": "SRC", "depends_on": [], "subject_role": "product"},
+      {"step_id": "into_fixture", "capability": "place", "version": 1, "part_no": "P", "slot_id": "FIX", "depends_on": ["pick"], "same_instance_as": "pick", "subject_role": "product"},
+      {"step_id": "unload", "capability": "place", "version": 1, "part_no": "P", "slot_id": "OUT", "depends_on": ["into_fixture"], "same_instance_as": "into_fixture", "subject_role": "product"},
       {"step_id": "final", "capability": "inspect", "version": 1, "depends_on": ["unload"], "require_current_slots": ["OUT"]}
     ],
     "materials": [{"part_no": "P", "allowed_slots": ["SRC", "FIX", "OUT"]}],

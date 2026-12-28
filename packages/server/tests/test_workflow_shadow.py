@@ -39,7 +39,12 @@ async def test_workflow_template_cannot_start_production_workorder(db_session):
 def test_server_review_replays_evidence_and_never_releases():
     snapshot = compile_station(DEMO_DOCUMENT, "DEMO-A")
     identity, events = play_pack(DEMO_DOCUMENT, "DEMO-A")
-    identity = {**identity, "template_revision": snapshot["config_revision"]}
+    identity = {
+        **identity,
+        "template_revision": snapshot["config_revision"],
+        "source_id": snapshot["station"]["source"],
+        "station_code": "DEMO-A",
+    }
     claimed = replay_events(snapshot, identity, events)
     reviewed = review_shadow_report(snapshot, identity, events, claimed)
     assert reviewed["matched"] is True

@@ -51,18 +51,20 @@ def detections_to_observe_event(
         part_no, ident = (None, "unknown")
         if resolve_part is not None:
             part_no, ident = resolve_part(det)
-        instances.append(
-            {
-                "instance_id": f"track-{track_id}",
-                "track_id": track_id,
-                "part_no": part_no,
-                "identity": ident if part_no else "unknown",
-                "center": center,
-                "visible": det.get("visible", True) is not False,
-                "occluded": det.get("occluded") is True,
-            }
-        )
-    return {
+        payload = {
+            "instance_id": f"track-{track_id}",
+            "track_id": track_id,
+            "part_no": part_no,
+            "identity": ident if part_no else "unknown",
+            "center": center,
+            "visible": det.get("visible", True) is not False,
+            "occluded": det.get("occluded") is True,
+        }
+        product_id = det.get("product_id")
+        if product_id not in (None, "") and det.get("product_identity") == "confirmed":
+            payload["product_id"] = product_id
+        instances.append(payload)
+    event = {
         "event_id": uuid4().hex,
         "source_id": source_id,
         "sequence": sequence,
@@ -78,3 +80,6 @@ def detections_to_observe_event(
         "clock_trusted": True,
         "instances": instances,
     }
+    if identity.get("template_revision"):
+        event["template_revision"] = identity["template_revision"]
+    return event

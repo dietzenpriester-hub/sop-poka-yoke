@@ -49,6 +49,22 @@
         "branches": {
           "type": "array",
           "items": { "$ref": "#/$defs/Branch" }
+        },
+        "code_specs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["role"],
+            "properties": {
+              "role": { "type": "string", "minLength": 1 },
+              "expected_from": { "type": "string", "minLength": 1 },
+              "expected_key": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "retain_slots": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
         }
       }
     },
@@ -78,7 +94,12 @@
         "branch_when": { "type": "object" },
         "hole_id": { "type": "string", "minLength": 1 },
         "program": { "type": "string", "minLength": 1 },
-        "code_role": { "type": "string", "minLength": 1 }
+        "code_role": { "type": "string", "minLength": 1 },
+        "same_instance_as": { "type": "string", "minLength": 1 },
+        "subject_role": { "type": "string", "minLength": 1 },
+        "expected_from": { "type": "string", "minLength": 1 },
+        "bind_roles": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "allow_duplicate": { "type": "boolean" }
       }
     },
     "Material": {
@@ -132,7 +153,21 @@
         },
         "model_ref": { "type": "string" },
         "calibration_revision": { "type": "string" },
-        "camera_id": { "type": "string" }
+        "camera_id": { "type": "string" },
+        "needs_recalibration": { "type": "boolean" },
+        "acceptance": { "type": "object" },
+        "copied_from": { "type": "string" },
+        "requires_calibration": { "type": "boolean" },
+        "calibration": {
+          "type": "object",
+          "properties": {
+            "station_code": { "type": "string" },
+            "source": { "type": "string" },
+            "camera_id": { "type": "string" },
+            "revision": { "type": "string" },
+            "slots": { "type": "object" }
+          }
+        }
       }
     }
   }

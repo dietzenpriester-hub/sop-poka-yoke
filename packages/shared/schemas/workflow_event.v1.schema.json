@@ -41,6 +41,16 @@
     "hole_id": { "type": "string" },
     "program": { "type": "string" },
     "tool_cycle": { "type": "integer" },
-    "template_revision": { "type": "string" }
+    "template_revision": { "type": "string" },
+    "code_role": { "type": "string" },
+    "camera_sn": { "type": "string" },
+    "binding_id": { "type": "string" },
+    "torque": { "type": "number" },
+    "angle": { "type": "number" },
+    "unit": { "type": "string" },
+    "product_id": { "type": "string" },
+    "frame_id": { "type": ["string", "integer"] },
+    "product": { "type": "string" },
+    "camera": { "type": "string" }
   }
 }

@@ -6,8 +6,8 @@ from shared.workflow.devices import classify_device_outcome, judge_fasten
 def test_fasten_rejects_duplicate_missing_wrong_program_and_late_piece():
     ok = judge_fasten(
         [
-            {"receipt_id": "r1", "run_id": "run-a", "hole_id": "H1", "program": "P1", "result": "OK"},
-            {"receipt_id": "r2", "run_id": "run-a", "hole_id": "H2", "program": "P1", "result": "OK"},
+            {"receipt_id": "r1", "run_id": "run-a", "hole_id": "H1", "program": "P1", "result": "OK", "tool_cycle": 1},
+            {"receipt_id": "r2", "run_id": "run-a", "hole_id": "H2", "program": "P1", "result": "OK", "tool_cycle": 2},
         ],
         run_id="run-a",
         holes=["H1", "H2"],
@@ -16,9 +16,9 @@ def test_fasten_rejects_duplicate_missing_wrong_program_and_late_piece():
     assert ok["result"] == "MATCH"
     dup = judge_fasten(
         [
-            {"receipt_id": "r1", "run_id": "run-a", "hole_id": "H1", "program": "P1", "result": "OK"},
-            {"receipt_id": "r1", "run_id": "run-a", "hole_id": "H1", "program": "P1", "result": "OK"},
-            {"receipt_id": "r3", "run_id": "run-a", "hole_id": "H1", "program": "P1", "result": "OK"},
+            {"receipt_id": "r1", "run_id": "run-a", "hole_id": "H1", "program": "P1", "result": "OK", "tool_cycle": 1},
+            {"receipt_id": "r1", "run_id": "run-a", "hole_id": "H1", "program": "P1", "result": "OK", "tool_cycle": 1},
+            {"receipt_id": "r3", "run_id": "run-a", "hole_id": "H1", "program": "P1", "result": "OK", "tool_cycle": 2},
         ],
         run_id="run-a",
         holes=["H1"],
@@ -26,12 +26,19 @@ def test_fasten_rejects_duplicate_missing_wrong_program_and_late_piece():
     )
     assert dup["result"] == "NG"
     late = judge_fasten(
-        [{"receipt_id": "old", "run_id": "run-old", "hole_id": "H1", "program": "P1", "result": "OK"}],
+        [{"receipt_id": "old", "run_id": "run-old", "hole_id": "H1", "program": "P1", "result": "OK", "tool_cycle": 1}],
         run_id="run-a",
         holes=["H1"],
         program="P1",
     )
     assert late["result"] != "MATCH"
+    missing_cycle = judge_fasten(
+        [{"receipt_id": "r1", "run_id": "run-a", "hole_id": "H1", "program": "P1", "result": "OK"}],
+        run_id="run-a",
+        holes=["H1"],
+        program="P1",
+    )
+    assert missing_cycle["result"] != "MATCH"
 
 
 def test_block_request_is_not_physical_hold():

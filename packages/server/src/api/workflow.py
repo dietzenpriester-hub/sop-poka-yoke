@@ -16,12 +16,27 @@ class DocumentBody(BaseModel):
     document: dict
     station_code: str = "DEMO-A"
     draft: bool = True
+    identity: dict | None = None
+    events: list[dict] | None = None
+    new_station_code: str | None = None
+    evidence_mode: str | None = None
 
 
 class DraftBody(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     document: dict
     notes: str = ""
+    expected_revision: str | None = None
+
+
+class RestoreBody(BaseModel):
+    revision: str
+    expected_revision: str | None = None
+
+
+class DiffBody(BaseModel):
+    left: dict
+    right: dict
 
 
 @router.get("/demo")
@@ -37,7 +52,13 @@ async def validate(body: DocumentBody, _: dict = Depends(get_current_user)):
 @router.post("/replay")
 async def replay(body: DocumentBody, _: dict = Depends(get_current_user)):
     try:
-        return workflow_service.replay_demo(body.document, body.station_code)
+        return workflow_service.replay_demo(
+            body.document,
+            body.station_code,
+            body.identity,
+            body.events,
+            body.evidence_mode,
+        )
     except Exception as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -57,7 +78,10 @@ async def teach(steps: list[dict], _: dict = Depends(_editor)):
 
 @router.post("/copy-station")
 async def copy_station(body: DocumentBody, _: dict = Depends(_editor)):
-    return workflow_service.copy_station(body.document, body.station_code)
+    try:
+        return workflow_service.copy_station(body.document, body.station_code, body.new_station_code)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/drafts")
@@ -72,9 +96,29 @@ async def list_drafts(db: AsyncSession = Depends(get_db), _: dict = Depends(get_
             "enabled": row.enabled,
             "gaps": row.gaps,
             "document": row.document,
+            "history": row.history or [],
         }
         for row in rows
     ]
+
+
+@router.get("/drafts/{draft_id}")
+async def get_draft(draft_id: int, db: AsyncSession = Depends(get_db), _: dict = Depends(get_current_user)):
+    try:
+        row = await workflow_service.get_draft(db, draft_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {
+        "id": row.id,
+        "name": row.name,
+        "revision": row.revision,
+        "ready": row.ready,
+        "enabled": row.enabled,
+        "gaps": row.gaps,
+        "document": row.document,
+        "history": row.history or [],
+        "notes": row.notes,
+    }
 
 
 @router.post("/drafts")
@@ -85,10 +129,49 @@ async def create_draft(body: DraftBody, db: AsyncSession = Depends(get_db), _: d
 
 @router.put("/drafts/{draft_id}")
 async def revise_draft(
-    draft_id: int, body: DraftBody, db: AsyncSession = Depends(get_db), _: dict = Depends(_editor),
+    draft_id: int,
+    body: DraftBody,
+    db: AsyncSession = Depends(get_db),
+    _: dict = Depends(_editor),
 ):
     try:
-        row = await workflow_service.update_draft(db, draft_id, body.document, body.notes)
+        row = await workflow_service.update_draft(db, draft_id, body.document, body.notes, body.expected_revision)
+    except workflow_service.DraftConflictError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"message": str(exc), "current_revision": exc.current_revision},
+        ) from exc
+    except ValueError as exc:
+        status = 409 if "冲突" in str(exc) else 404
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+    return {"id": row.id, "revision": row.revision, "ready": row.ready, "enabled": row.enabled, "gaps": row.gaps}
+
+
+@router.post("/drafts/{draft_id}/restore")
+async def restore_draft(
+    draft_id: int,
+    body: RestoreBody,
+    db: AsyncSession = Depends(get_db),
+    _: dict = Depends(_editor),
+):
+    try:
+        row = await workflow_service.restore_draft(db, draft_id, body.revision, body.expected_revision)
+    except workflow_service.DraftConflictError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"message": str(exc), "current_revision": exc.current_revision},
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return {"id": row.id, "revision": row.revision, "ready": row.ready, "enabled": row.enabled, "gaps": row.gaps}
+    return {
+        "id": row.id,
+        "revision": row.revision,
+        "ready": row.ready,
+        "document": row.document,
+        "history": row.history or [],
+    }
+
+
+@router.post("/drafts/diff")
+async def diff_drafts(body: DiffBody, _: dict = Depends(get_current_user)):
+    return workflow_service.diff_drafts(body.left, body.right)

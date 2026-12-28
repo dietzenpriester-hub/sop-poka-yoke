@@ -25,7 +25,13 @@ def main() -> int:
     parser.add_argument("--config", default=str(ROOT / "eval/workflow_demo.v1.json"))
     parser.add_argument("--station", default="")
     parser.add_argument(
-        "--events", help="观察事件 JSON 数组；缺省则生成该站正常合成轨迹"
+        "--events", help="外部回放 JSON，必须同时包含 identity 与 events"
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("synthetic_demo", "imported_events"),
+        default="",
+        help="显式声明合成演示或外部输入；缺省时仅在未提供 --events 时生成演示",
     )
     parser.add_argument("--out", help="报告输出路径")
     parser.add_argument(
@@ -56,14 +62,32 @@ def main() -> int:
     reports = []
     for station in stations:
         compile_station(document, station)
-        if args.events:
+        mode = args.mode or ("imported_events" if args.events else "synthetic_demo")
+        if mode == "imported_events":
+            if not args.events:
+                print("外部输入模式必须提供 --events", file=sys.stderr)
+                return 2
             identity_events = _load(Path(args.events))
-            identity = identity_events["identity"]
-            events = identity_events["events"]
+            if not isinstance(identity_events, dict):
+                print("外部输入必须是包含 identity 与 events 的对象", file=sys.stderr)
+                return 2
+            identity = identity_events.get("identity")
+            events = identity_events.get("events")
+            if not isinstance(identity, dict) or not identity or not isinstance(events, list) or not events:
+                print("外部输入不完整：缺少身份或事件", file=sys.stderr)
+                return 2
         else:
+            if args.events:
+                print("合成演示模式不得同时提供外部事件文件", file=sys.stderr)
+                return 2
             identity, events = play_pack(document, station)
         report = compile_and_replay(document, station, identity, events)
         report["station_code"] = station
+        uncovered = list(identity.get("simulation_uncovered") or [])
+        if uncovered:
+            report["result"] = "REVIEW"
+            report["simulation_uncovered"] = uncovered
+            print(f"{station} 模拟能力未覆盖: {','.join(uncovered)}")
         reports.append(report)
         print(
             f"{station} {report['result']} release_allowed={report['release_allowed']}"

@@ -15,14 +15,33 @@ from shared.workflow.demo import (
     play_pack,
     station_slots,
 )
-from shared.workflow.engine import compile_and_replay, replay_events, review_claimed_report
+from shared.workflow.engine import (
+    compile_and_replay,
+    replay_events,
+    review_claimed_report,
+)
 from shared.workflow.schema import compile_station
 
 
 def _run(document, station, identity, events):
     snapshot = compile_station(document, station)
-    identity = {**identity, "template_revision": snapshot["config_revision"], "station_code": station}
-    return replay_events(snapshot, identity, events), snapshot
+    identity = {
+        **identity,
+        "template_revision": snapshot["config_revision"],
+        "station_code": identity.get("station_code") or station,
+        "source_id": identity.get("source_id") or snapshot["station"]["source"],
+    }
+    stamped = []
+    for event in events:
+        item = dict(event)
+        item["template_revision"] = identity["template_revision"]
+        item.setdefault("station_code", identity["station_code"])
+        item.setdefault("workorder_id", identity.get("workorder_id"))
+        item.setdefault("work_order_sn", identity.get("work_order_sn"))
+        item.setdefault("run_id", identity.get("run_id"))
+        item.setdefault("attempt_id", identity.get("attempt_id"))
+        stamped.append(item)
+    return replay_events(snapshot, identity, stamped), snapshot
 
 
 def test_t01_parallel_orders_match_on_station_a():
@@ -78,14 +97,25 @@ def test_t04_extra_in_controlled_zone_vs_background():
         extra["sequence"] = last["sequence"] + 1
         extra["captured_at"] = last["captured_at"] + 0.1
         extra["received_at"] = extra["captured_at"]
-        extra["instances"] = list(last["instances"]) + [_instance(instance_id, part_no, center)]
+        extra["instances"] = list(last["instances"]) + [
+            _instance(instance_id, part_no, center)
+        ]
         checkpoint = deepcopy(events[-2])
         checkpoint["sequence"] = extra["sequence"] + 1
         checkpoint["event_id"] = uuid4().hex
+        checkpoint["captured_at"] = extra["captured_at"] + 0.1
+        checkpoint["received_at"] = checkpoint["captured_at"]
         end = deepcopy(events[-1])
         end["sequence"] = checkpoint["sequence"] + 1
         end["event_id"] = uuid4().hex
-        report, _ = _run(DEMO_DOCUMENT, "DEMO-A", extra_identity, factory_events + [extra, checkpoint, end])
+        end["captured_at"] = checkpoint["captured_at"] + 0.1
+        end["received_at"] = end["captured_at"]
+        report, _ = _run(
+            DEMO_DOCUMENT,
+            "DEMO-A",
+            extra_identity,
+            factory_events + [extra, checkpoint, end],
+        )
         return report
 
     slots = station_slots(DEMO_DOCUMENT, "DEMO-A")
@@ -109,9 +139,13 @@ def test_t05_removal_invalidates_prior_pass():
     factory.sequence = events[-3]["sequence"]
     factory.clock = events[-3]["captured_at"]
     move_and_stable(
-        factory, events[-3]["instances"][0]["instance_id"], "A",
-        _center_of(slots["S1"]), [_center_of(slots["S1"])[0], 0.1],
-        hold=held_b, stable_frames=2,
+        factory,
+        events[-3]["instances"][0]["instance_id"],
+        "A",
+        _center_of(slots["S1"]),
+        [_center_of(slots["S1"])[0], 0.1],
+        hold=held_b,
+        stable_frames=2,
     )
     factory.checkpoint()
     factory.end()
@@ -140,7 +174,9 @@ def test_t06_occlusion_is_review_and_early_end_is_undecided():
     placed = []
     for part, slot in (("A", "S1"), ("B", "S2")):
         target = _center_of(slots[slot])
-        move_and_stable(factory, f"{part}-early", part, [target[0], 0.1], target, hold=placed)
+        move_and_stable(
+            factory, f"{part}-early", part, [target[0], 0.1], target, hold=placed
+        )
         placed.append(_instance(f"{part}-early", part, target))
     factory.end()
     report2, _ = _run(DEMO_DOCUMENT, "DEMO-A", identity2, factory.events)
@@ -174,7 +210,16 @@ def test_t07_dedup_second_piece_conflict_and_cross_run():
     mixed = events + clone_events_for_run(events_b, identity_b, "sim-a")
     report_old, _ = _run(DEMO_DOCUMENT, "DEMO-A", identity, mixed)
     assert report_old["result"] == "MATCH"
-    reviewed = review_claimed_report(snapshot, {**identity, "template_revision": snapshot["config_revision"]}, events, report)
+    reviewed = review_claimed_report(
+        snapshot,
+        {
+            **identity,
+            "template_revision": snapshot["config_revision"],
+            "source_id": snapshot["station"]["source"],
+        },
+        events,
+        report,
+    )
     assert reviewed["matched"] is True
     assert reviewed["release_allowed"] is False
 
@@ -201,7 +246,8 @@ def test_t09_gap_and_restart_cannot_match():
     factory.sequence = events2[-1]["sequence"]
     factory.clock = events2[-1]["captured_at"]
     factory.raw("restart", continuity_proven=False)
-    report2, _ = _run(DEMO_DOCUMENT, "DEMO-A", identity2, events2 + factory.events)
+    factory.end()
+    report2, _ = _run(DEMO_DOCUMENT, "DEMO-A", identity2, events2[:-1] + factory.events)
     assert report2["result"] != "MATCH"
 
     identity3, events3 = play_pack(DEMO_DOCUMENT, "DEMO-A")
@@ -224,7 +270,9 @@ def test_t10_two_stations_are_isolated_and_shadow_has_no_release():
     snap_b2 = compile_station(rolled, "DEMO-B")
     assert snap_a2["config_revision"] != snap_a["config_revision"]
     assert snap_b2["config_revision"] == snap_b["config_revision"]
-    crossed = replay_events(snap_a, {**identity_a, "template_revision": snap_a["config_revision"]}, events_b)
+    crossed = replay_events(
+        snap_a, {**identity_a, "template_revision": snap_a["config_revision"]}, events_b
+    )
     assert crossed["result"] != "MATCH"
     assert report_a["release_allowed"] is False
     assert report_b["release_allowed"] is False
@@ -247,7 +295,11 @@ def test_fixture_skip_cannot_pass_and_ordered_path_matches():
     identity = new_identity("FIX-1")
     factory = EventFactory(identity, "sim-fix")
     slots = station_slots(FIXTURE_DOCUMENT, "FIX-1")
-    src, fix, out = _center_of(slots["SRC"]), _center_of(slots["FIX"]), _center_of(slots["OUT"])
+    src, fix, out = (
+        _center_of(slots["SRC"]),
+        _center_of(slots["FIX"]),
+        _center_of(slots["OUT"]),
+    )
     factory.observe([_instance("p-1", "P", src)])
     for _ in range(3):
         factory.observe([_instance("p-1", "P", src)])

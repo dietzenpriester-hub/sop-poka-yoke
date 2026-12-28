@@ -10,7 +10,9 @@ async def test_draft_revision_increments_and_keeps_previous_document(db_session)
     assert first.enabled is False
     changed = dict(DEMO_DOCUMENT)
     changed["process"] = {**DEMO_DOCUMENT["process"], "revision": "demo-2"}
-    second = await workflow_service.update_draft(db_session, first.id, changed)
+    second = await workflow_service.update_draft(
+        db_session, first.id, changed, expected_revision="draft-r1"
+    )
     assert second.revision == "draft-r2"
     history = getattr(second, "history", None) or []
     assert history

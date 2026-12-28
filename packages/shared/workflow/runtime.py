@@ -34,11 +34,12 @@ class StationRuntime:
             report = {
                 "result": "REVIEW",
                 "release_allowed": False,
-                "reviews": [{"code": "station_stopped", "message": "本站已停止，保持待复核"}],
+                "reviews": [
+                    {"code": "station_stopped", "message": "本站已停止，保持待复核"}
+                ],
             }
             state["last_report"] = report
             return report
-        identity = {**identity, "station_code": station_code, "template_revision": state["snapshot"]["config_revision"]}
         report = replay_events(state["snapshot"], identity, events)
         state["last_report"] = deepcopy(report)
         return report

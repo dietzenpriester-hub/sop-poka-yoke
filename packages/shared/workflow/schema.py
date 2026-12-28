@@ -35,6 +35,8 @@ PROCESS_KEYS = frozenset(
         "forbid_extra_parts",
         "invalidate_dependents_on_removal",
         "branches",
+        "code_specs",
+        "retain_slots",
     }
 )
 STEP_KEYS = frozenset(
@@ -55,6 +57,11 @@ STEP_KEYS = frozenset(
         "hole_id",
         "program",
         "code_role",
+        "same_instance_as",
+        "subject_role",
+        "expected_from",
+        "bind_roles",
+        "allow_duplicate",
     }
 )
 STATION_KEYS = frozenset(
@@ -66,7 +73,15 @@ STATION_KEYS = frozenset(
         "model_ref",
         "calibration_revision",
         "camera_id",
+        "needs_recalibration",
+        "acceptance",
+        "copied_from",
+        "requires_calibration",
+        "calibration",
     }
+)
+CALIBRATION_KEYS = frozenset(
+    {"station_code", "source", "camera_id", "revision", "slots"}
 )
 MATERIAL_KEYS = frozenset({"part_no", "allowed_slots", "allowed_lots", "substitutes"})
 DOC_KEYS = frozenset(
@@ -162,7 +177,56 @@ def _reachable(steps: dict[str, dict]) -> set[str]:
     return ready
 
 
-def validate_workflow(document: object, *, draft: bool = False) -> dict[str, Any]:
+def _slots_fingerprint(slots: object) -> dict[str, list[float]] | None:
+    if not isinstance(slots, dict):
+        return None
+    packed: dict[str, list[float]] = {}
+    for slot_id, roi in slots.items():
+        if not _roi_ok(roi):
+            return None
+        packed[str(slot_id)] = [float(item) for item in roi]
+    return packed
+
+
+def _station_needs_calibration(station: dict) -> bool:
+    return bool(
+        station.get("requires_calibration") is True
+        or station.get("copied_from")
+        or station.get("camera_id")
+        or isinstance(station.get("calibration"), dict)
+    )
+
+
+def _calibration_gaps(station: dict, path: str) -> list[dict[str, str]]:
+    gaps: list[dict[str, str]] = []
+    if not _station_needs_calibration(station):
+        return gaps
+    record = station.get("calibration")
+    if not isinstance(record, dict):
+        gaps.append(
+            _issue(f"{path}.calibration", "复制或视觉工位缺少可核验的同站标定记录")
+        )
+        return gaps
+    if str(record.get("station_code") or "") != str(station.get("station_code") or ""):
+        gaps.append(_issue(f"{path}.calibration.station_code", "标定记录不属于本站"))
+    if str(record.get("source") or "") != str(station.get("source") or ""):
+        gaps.append(_issue(f"{path}.calibration.source", "标定采集源与当前工位不一致"))
+    station_camera = station.get("camera_id")
+    record_camera = record.get("camera_id")
+    if station_camera and str(record_camera or "") != str(station_camera):
+        gaps.append(_issue(f"{path}.calibration.camera_id", "标定相机与当前工位不一致"))
+    if not str(record.get("revision") or "").strip():
+        gaps.append(_issue(f"{path}.calibration.revision", "缺少标定版本"))
+    expected_slots = _slots_fingerprint(station.get("slots"))
+    actual_slots = _slots_fingerprint(record.get("slots"))
+    if expected_slots is None or actual_slots != expected_slots:
+        gaps.append(_issue(f"{path}.calibration.slots", "标定区域与当前工位区域不一致"))
+    return gaps
+
+
+def validate_workflow(
+    document: object, *, draft: bool = False, station_code: str | None = None
+) -> dict[str, Any]:
     """校验通用配置。draft=True 时允许保存未就绪草稿并返回缺口。"""
     issues: list[dict[str, str]] = []
     gaps: list[dict[str, str]] = []
@@ -217,6 +281,16 @@ def validate_workflow(document: object, *, draft: bool = False) -> dict[str, Any
         qty = raw.get("required_qty", 1)
         if "required_qty" in raw and not _positive_int(qty):
             issues.append(_issue(f"{path}.required_qty", "数量必须为正整数"))
+        if "stable_frames" in raw and not _positive_int(raw.get("stable_frames")):
+            issues.append(_issue(f"{path}.stable_frames", "稳定帧数必须为正整数"))
+        spec = capability_spec(
+            str(capability or ""), version if type(version) is int else -1
+        )
+        for param in (spec or {}).get("required_params") or []:
+            if raw.get(param) in (None, "", []):
+                issues.append(
+                    _issue(f"{path}.{param}", f"能力 {capability} 缺少必填参数 {param}")
+                )
         depends = raw.get("depends_on", [])
         if depends is None:
             depends = []
@@ -316,6 +390,10 @@ def validate_workflow(document: object, *, draft: bool = False) -> dict[str, Any
         if not isinstance(code, str) or not code.strip():
             issues.append(_issue(f"{path}.station_code", "工位编码不能为空"))
             continue
+        source_id = raw.get("source")
+        if not isinstance(source_id, str) or not source_id.strip():
+            target = gaps if draft else issues
+            target.append(_issue(f"{path}.source", "工位必须绑定采集源"))
         if code in station_codes:
             issues.append(_issue(f"{path}.station_code", f"工位编码重复: {code}"))
         station_codes.add(code)
@@ -338,6 +416,16 @@ def validate_workflow(document: object, *, draft: bool = False) -> dict[str, Any
                 target.append(
                     _issue(f"{path}.slots.{slot_id}", "受控槽位未绑定本站区域")
                 )
+        if raw.get("needs_recalibration") is True:
+            target = gaps if draft else issues
+            target.append(
+                _issue(f"{path}.needs_recalibration", "复制工位须重新标定后才能就绪")
+            )
+        target = gaps if draft else issues
+        target.extend(_calibration_gaps(raw, path))
+        calibration = raw.get("calibration")
+        if isinstance(calibration, dict):
+            _unknown_keys(calibration, CALIBRATION_KEYS, f"{path}.calibration", issues)
         devices = raw.get("devices") if isinstance(raw.get("devices"), dict) else {}
         for step_id, step in steps.items():
             spec = capability_spec(
@@ -392,12 +480,40 @@ def validate_workflow(document: object, *, draft: bool = False) -> dict[str, Any
 
     if issues:
         raise WorkflowValidationError(issues)
-    ready = not gaps
+    scoped = gaps
+    if station_code:
+        index = next(
+            (
+                idx
+                for idx, item in enumerate(stations)
+                if isinstance(item, dict) and item.get("station_code") == station_code
+            ),
+            None,
+        )
+        prefix = f"station_profiles[{index}]" if index is not None else None
+        scoped = []
+        for item in gaps:
+            path = str(item.get("path") or "")
+            reason = str(item.get("reason") or "")
+            if prefix and (
+                path == prefix
+                or path.startswith(prefix + ".")
+                or path.startswith(prefix + "[")
+            ):
+                scoped.append(item)
+            elif path.startswith("station_profiles["):
+                continue
+            elif f"工位 {station_code}" in reason:
+                scoped.append(item)
+            elif "工位 " not in reason:
+                scoped.append(item)
+    ready = not scoped
     if not draft and not ready:
-        raise WorkflowValidationError(gaps)
+        raise WorkflowValidationError(scoped)
     return {
         "ready": ready,
-        "gaps": gaps,
+        "gaps": scoped if station_code else gaps,
+        "all_gaps": gaps,
         "document": deepcopy(document),
         "rule_version": str(document.get("rule_version") or RULE_VERSION),
     }
@@ -407,7 +523,7 @@ def compile_station(
     document: dict, station_code: str, *, draft: bool = False
 ) -> dict[str, Any]:
     """把工艺逻辑位置编译到指定工位的不可变运行快照。"""
-    checked = validate_workflow(document, draft=draft)
+    checked = validate_workflow(document, draft=True, station_code=station_code)
     if not checked["ready"] and not draft:
         raise WorkflowValidationError(checked["gaps"])
     stations = {

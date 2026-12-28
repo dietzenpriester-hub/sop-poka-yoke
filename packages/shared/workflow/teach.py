@@ -5,6 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 
 from shared.workflow.capabilities import capability_implemented
+from shared.workflow.errors import WorkflowValidationError
 
 _ACTION_MAP = {
     "pick": "pick",
@@ -59,7 +60,19 @@ def candidates_from_legacy_steps(steps: list[dict]) -> list[dict]:
     return candidates
 
 
-def copy_process_for_station(document: dict, station_code: str) -> dict:
+def _unique_station_code(existing: set[str], station_code: str) -> str:
+    base = f"{station_code}-COPY"
+    if base not in existing:
+        return base
+    index = 2
+    while f"{base}-{index}" in existing:
+        index += 1
+    return f"{base}-{index}"
+
+
+def copy_process_for_station(
+    document: dict, station_code: str, *, new_station_code: str | None = None
+) -> dict:
     copied = deepcopy(document)
     profiles = [
         deepcopy(item)
@@ -70,10 +83,35 @@ def copy_process_for_station(document: dict, station_code: str) -> dict:
         (item for item in profiles if item.get("station_code") == station_code), None
     )
     if source is None:
-        return copied
+        raise WorkflowValidationError(
+            [{"path": "station_code", "reason": f"未找到源工位: {station_code}"}]
+        )
+    existing = {
+        str(item.get("station_code")) for item in profiles if item.get("station_code")
+    }
     clone = deepcopy(source)
-    clone["station_code"] = f"{station_code}-COPY"
-    clone["source"] = f"{source.get('source', 'sim')}-copy"
+    clone["station_code"] = new_station_code or _unique_station_code(
+        existing, station_code
+    )
+    if clone["station_code"] in existing:
+        raise WorkflowValidationError(
+            [
+                {
+                    "path": "station_code",
+                    "reason": f"目标工位编码已存在: {clone['station_code']}",
+                }
+            ]
+        )
+    clone["source"] = ""
+    clone["devices"] = {}
+    clone.pop("camera_id", None)
+    clone.pop("calibration_revision", None)
+    clone.pop("calibration", None)
+    clone.pop("model_ref", None)
+    clone.pop("acceptance", None)
+    clone["copied_from"] = station_code
+    clone["requires_calibration"] = True
+    clone["needs_recalibration"] = True
     profiles.append(clone)
     copied["station_profiles"] = profiles
     return copied

@@ -7,7 +7,9 @@ EDGE_PROTOCOLS = ("sop.legacy", "fixture.strict_shadow", "workflow.v1")
 
 
 def is_workflow_document(payload: object) -> bool:
-    return isinstance(payload, dict) and payload.get("schema_version") == WORKFLOW_SCHEMA
+    return (
+        isinstance(payload, dict) and payload.get("schema_version") == WORKFLOW_SCHEMA
+    )
 
 
 def is_workflow_snapshot(payload: object) -> bool:
@@ -16,8 +18,13 @@ def is_workflow_snapshot(payload: object) -> bool:
     if payload.get("schema_version") == WORKFLOW_SCHEMA:
         return True
     process = payload.get("process")
-    return isinstance(process, dict) and isinstance(process.get("steps"), list) and any(
-        isinstance(step, dict) and step.get("capability") for step in process["steps"]
+    return (
+        isinstance(process, dict)
+        and isinstance(process.get("steps"), list)
+        and any(
+            isinstance(step, dict) and step.get("capability")
+            for step in process["steps"]
+        )
     )
 
 

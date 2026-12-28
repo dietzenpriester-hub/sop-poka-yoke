@@ -12,7 +12,9 @@ def operator_hints(report: dict) -> list[str]:
         if code == "missing":
             hints.append(f"{slot_id or '目标位置'} 尚未确认到位，请保持产品可见并补齐")
         elif code == "slot_mismatch":
-            hints.append(f"{slot_id} 物料与工艺不符" + (f"，检测到 {part_no}" if part_no else ""))
+            hints.append(
+                f"{slot_id} 物料与工艺不符" + (f"，检测到 {part_no}" if part_no else "")
+            )
         elif code == "mix":
             hints.append(f"受控区出现错料或混料{('：' + part_no) if part_no else ''}")
         elif code == "over_qty":

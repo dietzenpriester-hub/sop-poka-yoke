@@ -34,10 +34,20 @@ def _run(document, station, identity, events):
     bound = {
         **identity,
         "template_revision": snapshot["config_revision"],
-        "station_code": station,
-        "source_id": snapshot["station"]["source"],
+        "station_code": identity.get("station_code") or station,
+        "source_id": identity.get("source_id") or snapshot["station"]["source"],
     }
-    return replay_events(snapshot, bound, events), snapshot
+    stamped = []
+    for event in events:
+        item = dict(event)
+        item["template_revision"] = bound["template_revision"]
+        item.setdefault("station_code", bound["station_code"])
+        item.setdefault("workorder_id", bound.get("workorder_id"))
+        item.setdefault("work_order_sn", bound.get("work_order_sn"))
+        item.setdefault("run_id", bound.get("run_id"))
+        item.setdefault("attempt_id", bound.get("attempt_id"))
+        stamped.append(item)
+    return replay_events(snapshot, bound, stamped), snapshot
 
 
 def _qty_document() -> dict:
@@ -339,7 +349,7 @@ def test_allowed_lots_and_substitutes_follow_process_rules():
 def test_checkpoint_id_and_step_array_order_do_not_change_judgement():
     reversed_doc = deepcopy(DEMO_DOCUMENT)
     reversed_doc["process"]["steps"] = list(reversed(reversed_doc["process"]["steps"]))
-    identity, events = play_pack(DEMO_DOCUMENT, "DEMO-A")
+    identity, events = play_pack(reversed_doc, "DEMO-A")
     reversed_report, _ = _run(reversed_doc, "DEMO-A", identity, events)
     assert reversed_report["result"] == "MATCH", reversed_report["reasons"]
 
@@ -413,28 +423,48 @@ def _scan_document() -> dict:
 
 def test_scan_bind_and_fasten_receipts_are_consumed_and_conflicts_block_match():
     document = _scan_document()
+
+    def _visual_prefix(events):
+        return [event for event in events if event["kind"] in {"observe", "checkpoint"}]
+
     identity, events = play_pack(document, "DEMO-A")
-    factory = EventFactory(identity, "sim-a")
-    factory.sequence = events[-2]["sequence"]
-    factory.clock = events[-2]["captured_at"]
+    prefix = _visual_prefix(events)
+    factory = EventFactory(identity, "scan-1")
+    factory.clock = prefix[-1]["captured_at"]
     factory.raw("scan", code=identity["work_order_sn"], trusted=True)
-    factory.raw("bind", result="SUCCESS", work_order_sn=identity["work_order_sn"])
+    factory.source_id = "mes-shadow"
+    factory.raw(
+        "bind",
+        result="SUCCESS",
+        work_order_sn=identity["work_order_sn"],
+        binding_id="bind-ok",
+    )
+    factory.source_id = "sim-a"
+    factory._source_seq["sim-a"] = prefix[-1]["sequence"]
     factory.end()
-    ok, _ = _run(document, "DEMO-A", identity, events[:-1] + factory.events)
+    ok, _ = _run(document, "DEMO-A", identity, prefix + factory.events)
     assert ok["result"] == "MATCH", ok["reasons"]
 
     identity_bad, events_bad = play_pack(document, "DEMO-A")
-    factory = EventFactory(identity_bad, "sim-a")
-    factory.sequence = events_bad[-2]["sequence"]
-    factory.clock = events_bad[-2]["captured_at"]
+    prefix_bad = _visual_prefix(events_bad)
+    factory = EventFactory(identity_bad, "scan-1")
+    factory.clock = prefix_bad[-1]["captured_at"]
     factory.raw("scan", code="WRONG", trusted=True)
+    factory.source_id = "mes-shadow"
     factory.raw("bind", result="SUCCESS", work_order_sn=identity_bad["work_order_sn"])
+    factory.source_id = "sim-a"
+    factory._source_seq["sim-a"] = prefix_bad[-1]["sequence"]
     factory.end()
-    wrong, _ = _run(document, "DEMO-A", identity_bad, events_bad[:-1] + factory.events)
+    wrong, _ = _run(document, "DEMO-A", identity_bad, prefix_bad + factory.events)
     assert wrong["result"] == "NG"
 
     identity_miss, events_miss = play_pack(document, "DEMO-A")
-    missing, _ = _run(document, "DEMO-A", identity_miss, events_miss)
+    missing, _ = _run(
+        document,
+        "DEMO-A",
+        identity_miss,
+        _visual_prefix(events_miss) + [events_miss[-1]],
+    )
     assert missing["result"] != "MATCH"
 
     fasten_doc = {
@@ -473,8 +503,8 @@ def test_scan_bind_and_fasten_receipts_are_consumed_and_conflicts_block_match():
         ],
     }
     identity = new_identity("FAST-1")
-    factory = EventFactory(identity, "tool-1")
-    factory.raw(
+    factory = EventFactory(identity, "drv-1")
+    fastened_event = factory.raw(
         "device_result",
         receipt_id="r1",
         hole_id="H1",
@@ -482,14 +512,16 @@ def test_scan_bind_and_fasten_receipts_are_consumed_and_conflicts_block_match():
         result="OK",
         tool_cycle=1,
     )
+    fastened_event["source_id"] = "drv-1"
+    factory.source_id = "tool-1"
     factory.checkpoint("final")
     factory.end()
     fastened, _ = _run(fasten_doc, "FAST-1", identity, factory.events)
     assert fastened["result"] == "MATCH", fastened["reasons"]
 
     identity_dup = new_identity("FAST-1")
-    factory = EventFactory(identity_dup, "tool-1")
-    factory.raw(
+    factory = EventFactory(identity_dup, "drv-1")
+    first = factory.raw(
         "device_result",
         receipt_id="r1",
         hole_id="H1",
@@ -497,7 +529,8 @@ def test_scan_bind_and_fasten_receipts_are_consumed_and_conflicts_block_match():
         result="OK",
         tool_cycle=1,
     )
-    factory.raw(
+    first["source_id"] = "drv-1"
+    second = factory.raw(
         "device_result",
         receipt_id="r2",
         hole_id="H1",
@@ -505,6 +538,8 @@ def test_scan_bind_and_fasten_receipts_are_consumed_and_conflicts_block_match():
         result="OK",
         tool_cycle=2,
     )
+    second["source_id"] = "drv-1"
+    factory.source_id = "tool-1"
     factory.checkpoint("final")
     factory.end()
     duplicated, _ = _run(fasten_doc, "FAST-1", identity_dup, factory.events)
@@ -526,7 +561,9 @@ def test_copy_station_keeps_originals_and_adds_unbound_copy():
     )
     assert original["slots"] == DEMO_DOCUMENT["station_profiles"][0]["slots"]
     assert clone["slots"] == original["slots"]
-    assert clone["source"] != original["source"]
+    assert clone.get("needs_recalibration") is True
+    assert not clone.get("camera_id")
+    assert clone.get("source") != original["source"]
 
 
 def test_generic_replay_does_not_require_a_b_or_s1_s2():
