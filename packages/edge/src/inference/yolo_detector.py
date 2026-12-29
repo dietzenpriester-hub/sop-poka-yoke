@@ -23,6 +23,10 @@ class Detection:
     center: tuple
     track_id: int | None = None
     velocity: tuple[float, float] = (0.0, 0.0)
+    part_no: str | None = None
+    identity: str = "unknown"
+    product_id: str | None = None
+    product_identity: str = "unknown"
 
 
 @dataclass
@@ -93,6 +97,7 @@ def create_detector(
     model_path: str | None = None,
     yolox_model_path: str | Path | None = None,
     conf_threshold: float = 0.4,
+    station_model: dict | None = None,
 ):
     """按配置创建检测器。
 
@@ -104,6 +109,10 @@ def create_detector(
         yolox_model_path
         or os.environ.get("SOP_YOLOX_MODEL", "models/yolox_tiny.onnx")
     )
+    if station_model is not None:
+        from src.inference.yolox_onnx import YOLOXONNXDetector
+
+        return YOLOXONNXDetector(station_model["path"], conf_threshold=conf_threshold, station_model=station_model)
     if selected in {"yolox", "auto"} and yolox_path.exists():
         from src.inference.yolox_onnx import YOLOXONNXDetector
 

@@ -109,7 +109,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <template v-if="isLoginPage">
+  <template v-if="isLoginPage || route.name === 'station-hud'">
     <RouterView />
   </template>
 

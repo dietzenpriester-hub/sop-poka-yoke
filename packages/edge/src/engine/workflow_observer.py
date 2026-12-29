@@ -36,6 +36,8 @@ def detections_to_observe_event(
     captured_at: float,
     received_at: float,
     resolve_part: Callable[[dict], tuple[str | None, str]] | None = None,
+    slot_states: dict | None = None,
+    slots: dict | None = None,
 ) -> dict[str, Any]:
     """生成观察事件。resolve_part 必须独立给出料号，缺省视为身份未知。"""
     instances = []
@@ -64,6 +66,22 @@ def detections_to_observe_event(
         if product_id not in (None, "") and det.get("product_identity") == "confirmed":
             payload["product_id"] = product_id
         instances.append(payload)
+    if slot_states is not None:
+        for slot, visual in slot_states.items():
+            x, y, u, v = (slots or {})[slot]
+            hits = [row for row in instances if x <= row["center"][0] <= u and y <= row["center"][1] <= v]
+            if visual["state"] == "no_model":
+                continue
+            if visual["state"] in ("unknown", "occluded") or (hits and visual["state"] == "empty"):
+                for row in hits:
+                    row.update(visible=False, occluded=True)
+                if hits and visual["state"] == "empty":
+                    visual.update(state="unknown", identity="unknown", part_no=None)
+            elif visual["state"] in ("present", "wrong_part"):
+                if len(hits) != 1 or hits[0]["part_no"] != visual["part_no"]:
+                    # 无独立实例，不能从槽位位置推断跟踪身份。
+                    visual["unresolved"] = True
+        uncertain = any(v.get("unresolved") or v["state"] in ("unknown", "occluded") for v in slot_states.values())
     event = {
         "event_id": uuid4().hex,
         "source_id": source_id,
@@ -82,4 +100,6 @@ def detections_to_observe_event(
     }
     if identity.get("template_revision"):
         event["template_revision"] = identity["template_revision"]
+    if slot_states is not None:
+        event.update(slot_states=slot_states, occluded=uncertain)
     return event

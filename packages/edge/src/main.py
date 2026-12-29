@@ -575,13 +575,21 @@ def main() -> None:
     quality = build_quality_interlock_from_env()
     quality.apply(allow_work=False)
     scanned_code = [""]
+    shadow = None
+    if os.environ.get("SOP_WORKFLOW_SHADOW_CONFIG"):
+        try:
+            from src.engine.shadow_worker import optional_worker
+
+            shadow = optional_worker()
+        except Exception:
+            logger.exception("旁路模块不可用，继续原采集流程")
     scanner = None
     scanner_port = os.environ.get("SOP_SCANNER_PORT", "").strip()
     if scanner_port:
         from src.hardware.scanner import BarcodeScanner
 
         scanner = BarcodeScanner(port=scanner_port, baudrate=int(os.environ.get("SOP_SCANNER_BAUD", "9600")))
-        scanner.start(lambda code: scanned_code.__setitem__(0, code.strip()))
+        scanner.start(lambda code: scanned_code.__setitem__(0, code.strip()), **({"on_sample": shadow.scan} if shadow else {}))
 
     from src.comm.mjpeg_server import MJPEGServer
 
@@ -1312,6 +1320,8 @@ def main() -> None:
             vlm_sampler.offer(frame, ts)
 
             if fsm.status == SOPStatus.IDLE:
+                if shadow:
+                    shadow.offer(frame, ts, {})
                 mjpeg.update_frame(frame)
                 recorder.feed(frame, ts)
                 continue
@@ -1533,10 +1543,14 @@ def main() -> None:
                 recorder.feed(frame, ts)
                 # VLM 可能在无运动帧完成步骤；继续走统一事件落库流程。
                 if not result.get("event"):
+                    if shadow:
+                        shadow.offer(frame, ts, run_identity)
                     continue
 
             dets = detector.detect(frame)
             dets = tracker.update(dets, timestamp=float(ts))
+            if shadow:
+                shadow.offer(frame, ts, run_identity, dets)
             if geometry_due:
                 last_geometry_detect_time = time.monotonic()
             detect_count += 1
@@ -1786,6 +1800,8 @@ def main() -> None:
         logger.info("用户中断，正在停止...")
     finally:
         quality.apply(allow_work=False)
+        if shadow:
+            shadow.close()
         stream.stop()
         mjpeg.stop()
         alerter.disconnect()

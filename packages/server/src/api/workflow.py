@@ -1,11 +1,13 @@
 """通用工艺工作台接口。仅旁路，不创建生产工单。"""
 
-from fastapi import APIRouter, Depends, HTTPException
+import json
+
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, Form, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.database import get_db
-from src.core.security import get_current_user, require_roles
+from src.core.security import get_current_user, require_roles, station_allowed
 from src.services import workflow_service
 
 router = APIRouter()
@@ -37,6 +39,40 @@ class RestoreBody(BaseModel):
 class DiffBody(BaseModel):
     left: dict
     right: dict
+
+
+@router.get("/hud/{station_code}")
+def hud(station_code: str, response: Response, user: dict = Depends(get_current_user)) -> dict:
+    if not station_allowed(user, station_code):
+        raise HTTPException(403, "无本站权限")
+    response.headers["Cache-Control"] = "no-store"
+    return workflow_service.hud_snapshot(station_code)
+
+
+@router.post("/calibration-image")
+def calibration_image(file: UploadFile, _: dict = Depends(_editor)) -> dict:
+    try:
+        return workflow_service.calibration_image(file.file.read(32 * 1024 * 1024 + 1))
+    except Exception as exc:
+        raise HTTPException(422, "底图无效，请上传 32 MiB 内的 PNG、JPEG 或 MP4") from exc
+
+
+@router.post("/calibrate")
+def calibrate(
+    file: UploadFile,
+    document: str = Form(...),
+    station_code: str = Form(...),
+    image_sha256: str = Form(...),
+    user: dict = Depends(_editor),
+) -> dict:
+    if not station_allowed(user, station_code):
+        raise HTTPException(403, "无本站权限")
+    try:
+        return workflow_service.calibrate(
+            json.loads(document), station_code, file.file.read(32 * 1024 * 1024 + 1), image_sha256, user["user_id"]
+        )
+    except Exception as exc:
+        raise HTTPException(422, "请核对本站底图、采集源、相机与区域配置") from exc
 
 
 @router.get("/demo")

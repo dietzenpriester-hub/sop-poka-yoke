@@ -7,8 +7,8 @@ import { STORAGE_TOKEN_KEY } from "@/utils/constants";
 
 const loading = ref(false);
 const documentState = ref<WorkflowDocument | null>(null);
-const stationCode = ref("DEMO-A");
-const selectedSlot = ref("S1");
+const stationCode = ref("");
+const selectedSlot = ref("");
 const gaps = ref<Array<{ path: string; reason: string }>>([]);
 const report = ref<Record<string, unknown> | null>(null);
 const canvasRef = ref<HTMLCanvasElement | null>(null);
@@ -22,6 +22,27 @@ const evidenceMode = ref<"synthetic_demo" | "imported_events">("synthetic_demo")
 const importedPayload = ref("");
 const replayTicket = ref(0);
 const unsavedHint = ref("");
+const baseImage = ref<HTMLImageElement>();
+const imageFile = ref<File>();
+const imageHash = ref("");
+const zoneMode = ref(false);
+const moveMode = ref(false);
+const busy = ref(false);
+const drawn = ref(false);
+const regionsConfirmed = ref(false);
+let imageRequest = 0;
+
+const hasLegalSlots = computed(() => {
+  const slots = currentStation.value?.slots || {};
+  const entries = Object.values(slots);
+  return entries.length > 0 && entries.every((roi) =>
+    Array.isArray(roi) && roi.length === 4 && roi[0] < roi[2] && roi[1] < roi[3]
+    && roi.every((value) => Number.isFinite(value) && value >= 0 && value <= 1));
+});
+
+const canCalibrate = computed(() =>
+  Boolean(imageFile.value && currentStation.value?.source && currentStation.value?.camera_id
+    && (drawn.value || (hasLegalSlots.value && regionsConfirmed.value))));
 
 const canEdit = computed(() => {
   const token = sessionStorage.getItem(STORAGE_TOKEN_KEY);
@@ -39,10 +60,90 @@ const currentHistory = computed(() => {
 });
 
 function clearTransient() {
+  replayTicket.value++;
   report.value = null;
   gaps.value = [];
   diffResult.value = null;
   sessionStorage.removeItem("workflow-shadow-report");
+}
+
+function resetImage() {
+  imageRequest++;
+  baseImage.value = undefined;
+  imageFile.value = undefined;
+  imageHash.value = "";
+  drawn.value = false;
+  regionsConfirmed.value = false;
+  drag.active = false;
+  if (canvasRef.value) {
+    canvasRef.value.width = 640;
+    canvasRef.value.height = 360;
+  }
+}
+
+function invalidateCalibration() {
+  const station = currentStation.value;
+  if (!station) return;
+  delete station.calibration;
+  delete station.calibration_revision;
+  station.requires_calibration = station.needs_recalibration = true;
+  clearTransient();
+}
+
+async function loadImage(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file || !canEdit.value) return;
+  if (file.size > 32 * 1024 * 1024) return ElMessage.error("底图或视频不能超过 32 MiB");
+  const ticket = ++imageRequest;
+  const form = new FormData();
+  form.append("file", file);
+  busy.value = true;
+  try {
+    const { data } = await workflowApi.image(form);
+    const img = new Image();
+    img.src = `data:image/png;base64,${data.image}`;
+    await img.decode();
+    if (ticket !== imageRequest || !canvasRef.value) return;
+    invalidateCalibration();
+    drawn.value = false;
+    regionsConfirmed.value = false;
+    baseImage.value = img;
+    imageFile.value = file;
+    imageHash.value = data.image_sha256;
+    canvasRef.value.width = img.naturalWidth;
+    canvasRef.value.height = img.naturalHeight;
+    draw();
+  } catch {
+    ElMessage.error("底图读取失败，请检查文件格式和尺寸");
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function calibrate() {
+  if (!canEdit.value || !canCalibrate.value || !currentStation.value || !imageFile.value) return;
+  const form = new FormData();
+  const original = JSON.stringify(documentState.value);
+  form.append("file", imageFile.value);
+  form.append("image_sha256", imageHash.value);
+  form.append("station_code", stationCode.value);
+  form.append("document", original);
+  const ticket = imageRequest;
+  busy.value = true;
+  try {
+    const { data } = await workflowApi.calibrate(form);
+    if (ticket !== imageRequest || original !== JSON.stringify(documentState.value)) return;
+    Object.assign(currentStation.value, { calibration: data.calibration_record,
+      calibration_revision: data.calibration_record.revision, needs_recalibration: false });
+    clearTransient();
+    ElMessage.success("本站标定已就绪，请保存修订");
+  } catch {
+    ElMessage.error("标定失败，请核对采集源、相机和区域");
+  } finally {
+    busy.value = false;
+  }
 }
 
 function syncStationSelection(preferred?: string) {
@@ -67,13 +168,23 @@ function draw() {
   if (!ctx) return;
   ctx.fillStyle = "#1f2937";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (baseImage.value) ctx.drawImage(baseImage.value, 0, 0);
+  const scale = Math.max(1, canvas.width / 640);
+  ctx.font = `${14 * scale}px sans-serif`;
+  for (const [x,y,u,v] of Object.values(station.forbidden_zones || {})) {
+    ctx.fillStyle = "rgba(220,38,38,.28)";
+    ctx.strokeStyle = "#ef4444";
+    ctx.lineWidth = scale * 2;
+    ctx.fillRect(x * canvas.width, y * canvas.height, (u-x)*canvas.width, (v-y)*canvas.height);
+    ctx.strokeRect(x * canvas.width, y * canvas.height, (u-x)*canvas.width, (v-y)*canvas.height);
+  }
   Object.entries(station.slots || {}).forEach(([slotId, roi]) => {
     const [x1, y1, x2, y2] = roi;
     ctx.strokeStyle = slotId === selectedSlot.value ? "#f59e0b" : "#38bdf8";
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2 * scale;
     ctx.strokeRect(x1 * canvas.width, y1 * canvas.height, (x2 - x1) * canvas.width, (y2 - y1) * canvas.height);
     ctx.fillStyle = "#e5e7eb";
-    ctx.fillText(slotId, x1 * canvas.width + 6, y1 * canvas.height + 16);
+    ctx.fillText(slotId, x1 * canvas.width + 6, y1 * canvas.height + 16 * scale);
   });
 }
 
@@ -251,7 +362,9 @@ function onStationChange() {
 }
 
 function onPointerDown(event: PointerEvent) {
-  if (!canEdit.value || !canvasRef.value) return;
+  if (!canEdit.value || !canvasRef.value || busy.value) return;
+  if (event.pointerId && canvasRef.value.hasPointerCapture(event.pointerId) === false && event.isTrusted)
+    canvasRef.value.setPointerCapture(event.pointerId);
   const rect = canvasRef.value.getBoundingClientRect();
   drag.active = true;
   drag.x1 = (event.clientX - rect.left) / rect.width;
@@ -263,23 +376,46 @@ function onPointerDown(event: PointerEvent) {
 function onPointerUp(event: PointerEvent) {
   if (!drag.active || !canvasRef.value || !currentStation.value) return;
   const rect = canvasRef.value.getBoundingClientRect();
-  drag.x2 = (event.clientX - rect.left) / rect.width;
-  drag.y2 = (event.clientY - rect.top) / rect.height;
+  drag.x2 = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+  drag.y2 = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
   drag.active = false;
   const x1 = Math.min(drag.x1, drag.x2);
   const y1 = Math.min(drag.y1, drag.y2);
   const x2 = Math.max(drag.x1, drag.x2);
   const y2 = Math.max(drag.y1, drag.y2);
-  if (x2 - x1 < 0.02 || y2 - y1 < 0.02) return;
-  currentStation.value.slots[selectedSlot.value] = [x1, y1, x2, y2];
-  if (currentStation.value.calibration) {
-    currentStation.value.needs_recalibration = true;
+  if (moveMode.value) {
+    const regions = zoneMode.value ? currentStation.value.forbidden_zones || {} : currentStation.value.slots;
+    const hit = Object.entries(regions).find(([, [x,y,u,v]]) =>
+      drag.x1 >= x && drag.x1 <= u && drag.y1 >= y && drag.y1 <= v);
+    if (!hit) return;
+    const [key, [x,y,u,v]] = hit;
+    const dx = Math.max(-x, Math.min(1-u, drag.x2-drag.x1));
+    const dy = Math.max(-y, Math.min(1-v, drag.y2-drag.y1));
+    if (!dx && !dy) return;
+    regions[key] = [x+dx,y+dy,u+dx,v+dy];
+    if (!zoneMode.value) {
+      selectedSlot.value = key;
+      drawn.value = true;
+    }
+  } else if (x2 - x1 < 0.02 || y2 - y1 < 0.02) return;
+  else if (zoneMode.value) {
+    const zones = currentStation.value.forbidden_zones ??= {};
+    let n = 1;
+    while (`zone-${n}` in zones) n++;
+    zones[`zone-${n}`] = [x1,y1,x2,y2];
+  } else if (selectedSlot.value) {
+    currentStation.value.slots[selectedSlot.value] = [x1, y1, x2, y2];
+    drawn.value = true;
   }
+  if (currentStation.value.calibration || baseImage.value) invalidateCalibration();
   clearTransient();
   draw();
 }
 
-watch(stationCode, () => onStationChange());
+watch([stationCode, documentState], () => {
+  resetImage();
+  onStationChange();
+});
 
 onMounted(async () => {
   await refreshDrafts();
@@ -350,6 +486,19 @@ watch(currentDraftId, (value) => {
       :rows="4"
       placeholder='粘贴 {"identity": {...}, "events": [...]}，用于独立复核'
     />
+    <div v-if="currentStation && canEdit" class="toolbar calibration">
+      <label class="upload">加载底图或视频<input type="file" accept="image/png,image/jpeg,video/mp4" :disabled="busy" @change="loadImage" /></label>
+      <el-input v-model.trim="currentStation.source" placeholder="采集源" aria-label="采集源" @input="invalidateCalibration" />
+      <el-input v-model.trim="currentStation.camera_id" placeholder="相机编号" aria-label="相机编号" @input="invalidateCalibration" />
+      <el-switch v-model="zoneMode" active-text="禁止区" inactive-text="槽位" />
+      <el-checkbox v-model="moveMode">移动已有区域</el-checkbox>
+      <el-button v-if="Object.keys(currentStation.forbidden_zones || {}).length"
+        @click="currentStation.forbidden_zones = {}; invalidateCalibration(); draw()">清空禁止区</el-button>
+      <el-checkbox v-if="baseImage && hasLegalSlots" v-model="regionsConfirmed">已核对底图区域</el-checkbox>
+      <el-button type="primary" :loading="busy" :disabled="!canCalibrate"
+        @click="calibrate">完成本站标定</el-button>
+      <span v-if="baseImage">{{ baseImage.naturalWidth }} × {{ baseImage.naturalHeight }}</span>
+    </div>
     <div class="layout">
       <canvas
         ref="canvasRef"
@@ -357,6 +506,7 @@ watch(currentDraftId, (value) => {
         height="360"
         @pointerdown="onPointerDown"
         @pointerup="onPointerUp"
+        @pointercancel="drag.active = false"
       />
       <div>
         <h3>工艺步骤</h3>
@@ -374,10 +524,10 @@ watch(currentDraftId, (value) => {
         <ul v-else>
           <li v-for="item in gaps" :key="item.path + item.reason">{{ item.path }}：{{ item.reason }}</li>
         </ul>
-        <p v-if="currentStation?.needs_recalibration || currentStation?.requires_calibration">
+        <p v-if="currentStation?.needs_recalibration || (currentStation?.requires_calibration && !currentStation.calibration)">
           本站须提供与本站采集源、相机和区域一致的标定记录后才能就绪。客户端待标定标志不能代替标定证据。
         </p>
-        <p v-if="currentStation?.calibration">当前标定版本 {{ currentStation.calibration.revision }}，采集源 {{ currentStation.calibration.source }}。</p>
+        <p v-if="currentStation?.calibration" :title="currentStation.calibration.revision">当前标定版本 {{ currentStation.calibration.revision?.slice(0,12) }}，采集源 {{ currentStation.calibration.source }}。</p>
         <p v-if="unsavedHint">{{ unsavedHint }}</p>
         <pre v-if="diffResult">{{ JSON.stringify(diffResult, null, 2) }}</pre>
       </div>
@@ -395,7 +545,14 @@ watch(currentDraftId, (value) => {
 <style scoped>
 .workbench { display: flex; flex-direction: column; gap: 16px; }
 .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.layout { display: grid; grid-template-columns: 640px 1fr; gap: 16px; }
-canvas { width: 640px; height: 360px; border-radius: 8px; cursor: crosshair; background: #111827; }
+.layout { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; align-items: start; }
+.layout > div { min-width: 0; overflow-wrap: anywhere; }
+.calibration { align-items: center; }
+.calibration .el-input { width: 160px; }
+.upload { position: relative; border: 1px solid var(--el-border-color); padding: 6px 12px; background: white; border-radius: 4px; color: var(--el-color-primary); }
+.upload input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.upload:focus-within { outline: 2px solid var(--el-color-primary); }
+canvas { width: 100%; height: auto; border-radius: 8px; cursor: crosshair; background: #111827; touch-action: none; }
+@media (max-width: 980px) { .layout { grid-template-columns: minmax(0, 1fr); } }
 .report pre { white-space: pre-wrap; }
 </style>

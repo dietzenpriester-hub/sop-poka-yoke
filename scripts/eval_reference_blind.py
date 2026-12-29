@@ -1184,10 +1184,12 @@ def _parse_common(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
         errors.append(f"清单版本无法读取，需要 {MANIFEST_VERSION}")
     role = payload.get("manifest_role")
     domain = payload.get("evidence_domain")
-    if role not in {"example", "ready"}:
+    if role not in {"example", "ready", "draft"}:
         errors.append("缺失字段：manifest_role")
     if role == "example" and domain != "example_placeholder":
         errors.append("示例清单的 evidence_domain 必须是 example_placeholder")
+    if role == "draft" and domain not in {"pending_human_review", "example_placeholder"}:
+        errors.append("草稿清单的 evidence_domain 必须是 pending_human_review")
     if role == "ready" and domain not in {"local_synthetic", "independent_field"}:
         errors.append(
             "正式清单的 evidence_domain 只能是 local_synthetic 或 independent_field"
@@ -1627,7 +1629,11 @@ def evaluate_manifest(
 
     domain = common["domain"]
     if not ready:
-        conclusion = "清单未包含经确认的独立现场录像，未回放，不能生成现场通过结论。"
+        conclusion = (
+            "草稿清单待人工补全，未回放，不能生成现场通过结论。"
+            if common["role"] == "draft"
+            else "清单未包含经确认的独立现场录像，未回放，不能生成现场通过结论。"
+        )
         report = _base_report(
             status="rejected" if errors else "not_ready",
             evidence_domain=domain,

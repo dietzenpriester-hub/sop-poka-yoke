@@ -77,11 +77,25 @@ STATION_KEYS = frozenset(
         "acceptance",
         "copied_from",
         "requires_calibration",
+        "forbidden_zones",
         "calibration",
     }
 )
 CALIBRATION_KEYS = frozenset(
-    {"station_code", "source", "camera_id", "revision", "slots"}
+    {
+        "station_code",
+        "source",
+        "camera_id",
+        "revision",
+        "slots",
+        "source_id",
+        "frame_width",
+        "frame_height",
+        "image_sha256",
+        "slot_geometry_hash",
+        "calibrated_by",
+        "calibrated_at",
+    }
 )
 MATERIAL_KEYS = frozenset({"part_no", "allowed_slots", "allowed_lots", "substitutes"})
 DOC_KEYS = frozenset(
@@ -188,6 +202,15 @@ def _slots_fingerprint(slots: object) -> dict[str, list[float]] | None:
     return packed
 
 
+def geometry_hash(station: dict) -> str:
+    return template_revision(
+        {
+            "slots": station["slots"],
+            "forbidden_zones": station.get("forbidden_zones", {}),
+        }
+    )
+
+
 def _station_needs_calibration(station: dict) -> bool:
     return bool(
         station.get("requires_calibration") is True
@@ -221,6 +244,38 @@ def _calibration_gaps(station: dict, path: str) -> list[dict[str, str]]:
     actual_slots = _slots_fingerprint(record.get("slots"))
     if expected_slots is None or actual_slots != expected_slots:
         gaps.append(_issue(f"{path}.calibration.slots", "标定区域与当前工位区域不一致"))
+    if (
+        "image_sha256" in record
+        or "slot_geometry_hash" in record
+        or station.get("forbidden_zones")
+    ):
+        if (
+            not expected_slots
+            or record.get("slot_geometry_hash") != geometry_hash(station)
+            or not station_camera
+            or record.get("source_id") != station.get("source")
+            or not all(
+                type(record.get(k)) is int and record[k] > 0
+                for k in ("frame_width", "frame_height")
+            )
+            or not all(
+                isinstance(record.get(k), str) and record[k].strip()
+                for k in ("calibrated_by", "calibrated_at", "image_sha256")
+            )
+            or len(record["image_sha256"]) != 64
+            or any(c not in "0123456789abcdef" for c in record["image_sha256"])
+            or (
+                station.get("calibration_revision")
+                and (
+                    station["calibration_revision"] != record.get("revision")
+                    or record.get("revision")
+                    != template_revision(
+                        {k: v for k, v in record.items() if k != "revision"}
+                    )
+                )
+            )
+        ):
+            gaps.append(_issue(f"{path}.calibration", "标定底图或区域摘要失效"))
     return gaps
 
 
@@ -386,6 +441,11 @@ def validate_workflow(
             issues.append(_issue(path, "工位配置必须是对象"))
             continue
         _unknown_keys(raw, STATION_KEYS, path, issues)
+        zones = raw.get("forbidden_zones", {})
+        if not isinstance(zones, dict) or not all(
+            _roi_ok(roi) for roi in zones.values()
+        ):
+            issues.append(_issue(f"{path}.forbidden_zones", "禁止区坐标无效"))
         code = raw.get("station_code")
         if not isinstance(code, str) or not code.strip():
             issues.append(_issue(f"{path}.station_code", "工位编码不能为空"))

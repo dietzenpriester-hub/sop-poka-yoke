@@ -22,7 +22,7 @@
     "captured_at": { "type": "number" },
     "received_at": { "type": "number" },
     "kind": {
-      "enum": ["observe", "checkpoint", "scan", "bind", "device_result", "stream_gap", "restart", "end"]
+      "enum": ["observe", "checkpoint", "scan", "bind", "device_result", "sensor", "stream_gap", "restart", "end"]
     },
     "evidence_id": { "type": "string", "minLength": 1 },
     "run_id": { "type": "string", "minLength": 1 },
@@ -31,6 +31,9 @@
     "workorder_id": { "type": ["integer", "string"] },
     "work_order_sn": { "type": "string" },
     "clock_trusted": { "type": "boolean" },
+    "clock_sync": { "type": "boolean" },
+    "slot_states": { "type": "object" },
+    "frame_index": { "type": "integer", "minimum": 0 },
     "instances": { "type": "array" },
     "checkpoint_id": { "type": "string" },
     "continuity_proven": { "type": "boolean" },

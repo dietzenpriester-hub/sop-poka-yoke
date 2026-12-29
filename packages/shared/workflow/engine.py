@@ -8,7 +8,7 @@ from typing import Any
 from shared.workflow.compat import WORKFLOW_SCHEMA
 from shared.workflow.devices import judge_fasten
 from shared.workflow.events import group_events_by_time, ingest_events, order_events
-from shared.workflow.geometry import locate_slot
+from shared.workflow.geometry import locate_slot, point_in_roi
 from shared.workflow.identity import identity_snapshot_issues, present
 from shared.workflow.schema import compile_station
 
@@ -43,6 +43,12 @@ class WorkflowRun:
         self.process = self.snapshot["process"]
         self.station = self.snapshot["station"]
         self.slots: dict[str, list[float]] = dict(self.station.get("slots") or {})
+        self.forbidden_zones: dict[str, list[float]] = dict(
+            self.station.get("forbidden_zones") or {}
+        )
+        self.forbidden_policy = str(
+            self.station.get("forbidden_zone_policy") or "NG"
+        ).upper()
         self.steps = {
             step["step_id"]: deepcopy(step) for step in self.process.get("steps") or []
         }
@@ -195,6 +201,30 @@ class WorkflowRun:
                 (self.materials.get(str(part_no)) or {}).get("allowed_slots") or []
             )
         return allowed
+
+    def _legal_parts_in_slot(self, slot_id: str) -> set[str]:
+        legal: set[str] = set()
+        for material in self.materials.values():
+            allowed = {
+                str(item) for item in material.get("allowed_slots") or [] if item
+            }
+            if slot_id not in allowed:
+                continue
+            if material.get("part_no"):
+                legal.add(str(material["part_no"]))
+            legal.update(
+                str(item) for item in material.get("substitutes") or [] if item
+            )
+        return legal
+
+    def _part_allowed_in_slot(self, part_no: str | None, slot_id: str) -> bool:
+        if not part_no:
+            return False
+        legal = self._legal_parts_in_slot(slot_id)
+        if legal:
+            return str(part_no) in legal
+        allowed = self._allowed_slots(str(part_no))
+        return not allowed or slot_id in allowed
 
     def _required_instances(self, step: dict) -> set[str] | None:
         ref = step.get("same_instance_as")
@@ -463,6 +493,21 @@ class WorkflowRun:
             if visible:
                 track["last_visible_at"] = event.get("captured_at")
             slot_id = locate_slot(raw.get("center"), self.slots) if visible else None
+            if visible and identity_state == "confirmed" and self.forbidden_zones:
+                for zone_id, roi in self.forbidden_zones.items():
+                    if point_in_roi(raw.get("center"), roi):
+                        payload = dict(
+                            zone_id=zone_id,
+                            frame_index=event.get("frame_index"),
+                            instance_id=instance_id,
+                            part_no=part_no,
+                            event_id=event.get("event_id"),
+                        )
+                        message = f"已确认目标进入禁止区 {zone_id}"
+                        if self.forbidden_policy == "REVIEW":
+                            self._mark_review("forbidden_zone", message, **payload)
+                        else:
+                            self._mark_ng(None, "forbidden_zone", message, **payload)
             if occluded or not visible:
                 if track["last_slot"]:
                     occluded_slots.add(track["last_slot"])
@@ -897,10 +942,8 @@ class WorkflowRun:
                 part_no = track.get("part_no")
                 if track.get("identity") != "confirmed" or not part_no:
                     continue
-                allowed = self._allowed_slots(str(part_no))
                 if (
-                    allowed
-                    and slot_id not in allowed
+                    not self._part_allowed_in_slot(str(part_no), slot_id)
                     and track["stable"].get(slot_id, 0) >= 3
                 ):
                     self._mark_ng(
@@ -1199,6 +1242,12 @@ class WorkflowRun:
                         "检查点前置步骤因主体连续性不明未能确认",
                         missing=missing_deps,
                         step_id=step_id,
+                    )
+                elif missing_deps and self.positive_blocked:
+                    self._mark_review(
+                        "sequence_ambiguous",
+                        "时序或连续性不足，不能确认前置步骤",
+                        missing=missing_deps,
                     )
                 elif missing_deps:
                     self._mark_ng(
@@ -1663,6 +1712,12 @@ class WorkflowRun:
             return
         receipt_id = event.get("receipt_id")
         if not present(receipt_id) or event.get("tool_cycle") in (None, ""):
+            for step_id in fasten_steps:
+                if (
+                    self.steps[step_id].get("hole_id") == event.get("hole_id")
+                    and self.step_state[step_id] != STEP_PASSED
+                ):
+                    self.step_state[step_id] = STEP_REVIEW
             self._mark_review(
                 "receipt_missing",
                 "锁付回执缺少业务编号或工具周期，不能确认完成",
@@ -1694,6 +1749,15 @@ class WorkflowRun:
         )
         current = self.group_frozen or self.step_state
         if target and current.get(target) == STEP_WAITING:
+            if self.positive_blocked or any(
+                current.get(dep) == STEP_REVIEW
+                for dep in self.steps[target].get("depends_on", [])
+            ):
+                self.step_state[target] = STEP_REVIEW
+                self._mark_review(
+                    "sequence_ambiguous", "前置孔位证据不足，顺序不能确定", hole_id=hole
+                )
+                return
             self._mark_ng(
                 target,
                 "sequence_violation",
@@ -1807,8 +1871,54 @@ class WorkflowRun:
                 )
             self._trace_after_end(event)
             return
+        if event.get("clock_trusted") is False and kind != "observe":
+            self._mark_review(
+                "clock_sync", "采集时钟未核实", event_id=event["event_id"]
+            )
+            return
         if kind == "observe":
+            for slot, visual in event.get("slot_states", {}).items():
+                part_no = visual.get("part_no")
+                if visual["state"] in ("present", "wrong_part") and part_no:
+                    if not self._part_allowed_in_slot(str(part_no), slot):
+                        self._mark_ng(
+                            None,
+                            "slot_mismatch",
+                            "槽位识别到错误物料",
+                            slot_id=slot,
+                            part_no=part_no,
+                            event_id=event["event_id"],
+                        )
+                elif visual["state"] == "wrong_part":
+                    self._mark_ng(
+                        None,
+                        "slot_mismatch",
+                        "槽位识别到错误物料",
+                        slot_id=slot,
+                        part_no=part_no,
+                        event_id=event["event_id"],
+                    )
+            if event.get("dropped_frames"):
+                self.positive_blocked = True
+                self._mark_review(
+                    "stream_gap", "采集丢帧，连续性未核清", event_id=event["event_id"]
+                )
             self._observe(event)
+            if event.get("checkpoint_id"):
+                if event.get("occluded") or self.positive_blocked:
+                    self._mark_review(
+                        "occluded", "检查点画面或连续性不足", event_id=event["event_id"]
+                    )
+                else:
+                    self._checkpoint(event)
+        elif kind == "sensor":
+            self.timeline.append(
+                {
+                    "kind": "sensor",
+                    "event_id": event["event_id"],
+                    "captured_at": event["captured_at"],
+                }
+            )
         elif kind == "checkpoint":
             self._checkpoint(event)
         elif kind == "stream_gap":
@@ -1999,12 +2109,12 @@ def replay_events(snapshot: dict, identity: dict, events: list[dict]) -> dict[st
         if len(group) == 1:
             run.group_frozen = None
             run.group_passed = set()
-            run.apply(group[0])
+            _apply_with_origin(run, group[0])
             continue
         run.group_frozen = dict(run.step_state)
         run.group_passed = set()
         for event in group:
-            run.apply(event)
+            _apply_with_origin(run, event)
         run.group_frozen = None
         run.group_passed = set()
         run._refresh_ready()
@@ -2014,6 +2124,15 @@ def replay_events(snapshot: dict, identity: dict, events: list[dict]) -> dict[st
     report["foreign_events"] = ingested["foreign"]
     report["release_allowed"] = False
     return report
+
+
+def _apply_with_origin(run: WorkflowRun, event: dict) -> None:
+    failures, reviews, timeline = len(run.failures), len(run.reviews), len(run.timeline)
+    run.apply(event)
+    for item in (
+        run.failures[failures:] + run.reviews[reviews:] + run.timeline[timeline:]
+    ):
+        item.setdefault("event_id", event["event_id"])
 
 
 def _step_index(report: dict) -> tuple[dict[str, dict], list[str]]:

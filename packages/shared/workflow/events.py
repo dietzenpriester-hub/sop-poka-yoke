@@ -20,6 +20,7 @@ EVENT_KINDS = frozenset(
         "scan",
         "bind",
         "device_result",
+        "sensor",
         "stream_gap",
         "restart",
         "end",
@@ -98,6 +99,16 @@ def ingest_events(
             invalid.append({"path": f"{path}.evidence_id", "reason": "缺少证据编号"})
             continue
         invalid.extend(event_time_issues(raw, path))
+        states = raw.get("slot_states", {})
+        if not isinstance(states, dict) or any(
+            not isinstance(v, dict)
+            or v.get("state")
+            not in ("present", "empty", "wrong_part", "occluded", "unknown", "no_model")
+            for v in states.values()
+        ):
+            invalid.append(
+                {"path": f"{path}.slot_states", "reason": "槽位证据格式错误"}
+            )
         if any(item["path"].startswith(path) for item in invalid):
             continue
         matched, _mismatch = event_matches_identity(raw, identity, station)

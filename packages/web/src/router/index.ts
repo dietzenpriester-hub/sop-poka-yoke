@@ -11,6 +11,7 @@ const router = createRouter({
     { path: "/live", name: "live", component: () => import("@/views/LiveDetection.vue") },
     { path: "/sop", name: "sop", component: () => import("@/views/SOPConfig.vue") },
     { path: "/workflow", name: "workflow", component: () => import("@/views/WorkflowWorkbench.vue") },
+    { path: "/station-hud/:stationCode", name: "station-hud", component: () => import("@/views/StationHUD.vue") },
     { path: "/learning", name: "learning", component: () => import("@/views/SOPLearning.vue") },
     { path: "/alerts", name: "alerts", component: () => import("@/views/AlertList.vue") },
     { path: "/replay", name: "replay", component: () => import("@/views/Replay.vue") },

@@ -17,6 +17,9 @@ def operator_hints(report: dict) -> list[str]:
             )
         elif code == "mix":
             hints.append(f"受控区出现错料或混料{('：' + part_no) if part_no else ''}")
+        elif code == "forbidden_zone":
+            zone_id = item.get("zone_id") or ""
+            hints.append(f"目标进入禁止区 {zone_id}，请立即移出并复核")
         elif code == "over_qty":
             hints.append(f"{slot_id or part_no or '受控区'} 数量超出工艺要求")
         elif code == "sequence_violation":

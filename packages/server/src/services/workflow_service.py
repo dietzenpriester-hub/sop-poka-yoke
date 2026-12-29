@@ -2,7 +2,15 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import json
+import os
+import tempfile
+import time
 from copy import deepcopy
+from datetime import datetime, timezone
+from pathlib import Path
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,8 +24,107 @@ from shared.workflow.engine import compile_and_replay  # noqa: E402
 from shared.workflow.errors import WorkflowValidationError  # noqa: E402
 from shared.workflow.hints import operator_hints  # noqa: E402
 from shared.workflow.identity import missing_identity_fields, present  # noqa: E402
-from shared.workflow.schema import compile_station, validate_workflow  # noqa: E402
+from shared.workflow.schema import compile_station, geometry_hash, validate_workflow  # noqa: E402
 from shared.workflow.teach import candidates_from_legacy_steps, copy_process_for_station  # noqa: E402
+
+
+def calibration_image(raw: bytes) -> dict:
+    import cv2
+    import numpy as np
+
+    if not raw or len(raw) > 32 * 1024 * 1024:
+        raise ValueError("底图或视频须在 32 MiB 内")
+    if raw.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")):
+        image = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
+    elif raw[4:8] == b"ftyp":
+        with tempfile.NamedTemporaryFile(suffix=".mp4") as fp:
+            fp.write(raw)
+            fp.flush()
+            cap = cv2.VideoCapture(fp.name)
+            try:
+                _, image = cap.read()
+            finally:
+                cap.release()
+    else:
+        raise ValueError("仅支持 PNG、JPEG 或 MP4 首帧")
+    if image is None or image.shape[0] * image.shape[1] > 12000000:
+        raise ValueError("无法解码或超过 1200 万像素")
+    ok, png = cv2.imencode(".png", image)
+    if not ok:
+        raise ValueError("底图转码失败")
+    return dict(
+        frame_width=image.shape[1],
+        frame_height=image.shape[0],
+        image_sha256=hashlib.sha256(png).hexdigest(),
+        image=base64.b64encode(png).decode(),
+    )
+
+
+def calibrate(document: dict, code: str, raw: bytes, expected_hash: str, user_id: int) -> dict:
+    from shared.run_identity import template_revision
+
+    meta = calibration_image(raw)
+    meta.pop("image")
+    if meta["image_sha256"] != expected_hash:
+        raise ValueError("底图已变化，请重新框选")
+    doc = deepcopy(document)
+    station = next((s for s in doc["station_profiles"] if s["station_code"] == code), None)
+    if (
+        not station
+        or not station.get("slots")
+        or not all(str(station.get(k) or "").strip() for k in ("source", "camera_id"))
+    ):
+        raise ValueError("需要本站采集源、相机与槽位")
+    record = dict(
+        meta,
+        station_code=code,
+        source_id=station["source"],
+        source=station["source"],
+        camera_id=station["camera_id"],
+        slots=deepcopy(station["slots"]),
+        calibrated_at=datetime.now(timezone.utc).isoformat(),
+        calibrated_by=str(user_id),
+        slot_geometry_hash=geometry_hash(station),
+    )
+    record["revision"] = template_revision(record)
+    station.update(
+        calibration=record,
+        calibration_revision=record["revision"],
+        requires_calibration=True,
+        needs_recalibration=False,
+    )
+    snapshot = compile_station(doc, code)
+    return dict(
+        document=doc,
+        calibration_record=record,
+        config_revision=snapshot["config_revision"],
+        ready=True,
+        release_allowed=False,
+    )
+
+
+def hud_snapshot(code: str) -> dict:
+    directory = os.getenv("SOP_WORKFLOW_HUD_DIR")
+    unavailable = {
+        "release_allowed": False,
+        "result": "REVIEW",
+        "operator_hints": ["暂无有效旁路画面，请核对采集状态"],
+        "steps": [],
+    }
+    if not directory:
+        return unavailable
+    try:
+        data = json.loads((Path(directory) / (hashlib.sha256(code.encode()).hexdigest() + ".json")).read_text())
+        if (
+            data["identity"]["station_code"] == code
+            and data["release_allowed"] is False
+            and 0 <= time.time() - data["updated_at"] <= 5
+            and data["result"] in ("MATCH", "NG", "REVIEW", "UNDECIDED")
+        ):
+            return data
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return unavailable
 
 
 class DraftConflictError(ValueError):

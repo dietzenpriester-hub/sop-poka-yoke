@@ -16,6 +16,8 @@ export interface WorkflowDocument {
     station_code: string;
     source: string;
     slots: Record<string, number[]>;
+    forbidden_zones?: Record<string, number[]>;
+    calibration_revision?: string;
     devices?: Record<string, string>;
     needs_recalibration?: boolean;
     requires_calibration?: boolean;
@@ -26,6 +28,9 @@ export interface WorkflowDocument {
       source?: string;
       camera_id?: string;
       revision?: string;
+      image_sha256?: string;
+      frame_width?: number;
+      frame_height?: number;
       slots?: Record<string, number[]>;
     };
   }>;
@@ -43,6 +48,9 @@ export interface WorkflowDraftSummary {
 }
 
 export const workflowApi = {
+  image: (body: FormData) => api.post("/workflow/calibration-image", body),
+  calibrate: (body: FormData) => api.post("/workflow/calibrate", body),
+  hud: (code: string) => api.get(`/workflow/hud/${encodeURIComponent(code)}`, { timeout: 3000 }),
   demo: () => api.get<WorkflowDocument>("/workflow/demo"),
   validate: (document: WorkflowDocument, draft = true) =>
     api.post("/workflow/validate", { document, draft }),

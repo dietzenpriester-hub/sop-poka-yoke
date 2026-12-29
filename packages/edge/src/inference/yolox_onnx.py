@@ -41,11 +41,22 @@ class YOLOXONNXDetector:
         *,
         session: Any | None = None,
         decode_outputs: bool = True,
+        station_model: dict | None = None,
     ) -> None:
         self.model_path = Path(model_path)
         self.conf_threshold = float(conf_threshold)
         self.nms_threshold = float(nms_threshold)
         self.input_size = input_size
+        self.metadata = {}
+        self.identity_threshold = 1.0
+        if station_model is not None:
+            from src.engine.model_identity import verify_detector
+
+            self.metadata = verify_detector(self.model_path, station_model)
+            self.identity_threshold = float(station_model.get("identity_threshold", 0.85))
+            if not 0 < self.identity_threshold <= 1:
+                raise ValueError("身份阈值非法")
+            class_names = self.metadata.get("class_names", COCO80)
         self.class_names = tuple(class_names)
         self.decode_outputs = decode_outputs
         if session is None:
@@ -88,6 +99,8 @@ class YOLOXONNXDetector:
         tensor, ratio = self._preprocess(frame)
         raw = np.asarray(self.session.run(None, {self.input_name: tensor})[0])
         predictions = raw[0] if raw.ndim == 3 else raw
+        if self.metadata and predictions.shape[-1] != 5 + len(self.class_names):
+            raise ValueError("模型类别数与标签不一致")
         if self.decode_outputs:
             predictions = self._decode(predictions)
         boxes, scores, class_ids = self._postprocess(predictions, ratio)
@@ -99,8 +112,13 @@ class YOLOXONNXDetector:
                 if 0 <= int(class_id) < len(self.class_names)
                 else f"class_{int(class_id)}"
             )
+            part = None
+            if self.identity_threshold <= score <= 1 and 0 <= class_id < len(self.class_names):
+                part = self.metadata.get("class_to_part_no", {}).get(class_name)
             detections.append(
                 Detection(
+                    part_no=part,
+                    identity="confirmed" if part else "unknown",
                     class_id=int(class_id),
                     class_name=class_name,
                     confidence=float(score),

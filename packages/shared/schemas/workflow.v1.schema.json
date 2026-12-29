@@ -158,9 +158,17 @@
         "acceptance": { "type": "object" },
         "copied_from": { "type": "string" },
         "requires_calibration": { "type": "boolean" },
+        "forbidden_zones": { "type": "object", "additionalProperties": { "$ref": "#/$defs/Roi" } },
         "calibration": {
           "type": "object",
           "properties": {
+            "source_id": { "type": "string" },
+            "frame_width": { "type": "integer", "minimum": 1 },
+            "frame_height": { "type": "integer", "minimum": 1 },
+            "image_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+            "slot_geometry_hash": { "type": "string" },
+            "calibrated_by": { "type": "string" },
+            "calibrated_at": { "type": "string" },
             "station_code": { "type": "string" },
             "source": { "type": "string" },
             "camera_id": { "type": "string" },

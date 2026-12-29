@@ -46,6 +46,8 @@ def allowed_sources(kind: str, station: dict | None) -> set[str]:
     profile = station or {}
     camera = str(profile.get("source") or "")
     devices = profile.get("devices") if isinstance(profile.get("devices"), dict) else {}
+    if kind == "sensor":
+        return {str(devices[k]) for k in ("scale", "io") if devices.get(k)} or {camera}
     device_key = EVENT_KIND_DEVICE.get(kind)
     if device_key:
         bound = devices.get(device_key)
