@@ -23,3 +23,20 @@ export function getJwtRole(token: string): string | null {
   if (!payload || typeof payload.role !== "string") return null;
   return payload.role;
 }
+
+export function getJwtStationScope(token: string): string[] | null {
+  const payload = parseJwtPayload(token);
+  if (!payload) return null;
+  if (!("stations" in payload)) return null;
+  if (!Array.isArray(payload.stations)) return null;
+  return payload.stations.filter((item): item is string => typeof item === "string");
+}
+
+export function getJwtUserId(token: string): number | null {
+  const payload = parseJwtPayload(token);
+  if (!payload) return null;
+  if (typeof payload.sub === "number") return payload.sub;
+  if (typeof payload.sub === "string" && /^\d+$/.test(payload.sub)) return Number(payload.sub);
+  if (typeof payload.user_id === "number") return payload.user_id;
+  return null;
+}

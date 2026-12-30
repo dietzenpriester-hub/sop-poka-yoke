@@ -1,176 +1,200 @@
 <script setup lang="ts">
 import { RouterView, useRouter, useRoute } from "vue-router";
-import { ref, computed, onMounted, onUnmounted } from "vue";
-import {
-  Monitor,
-  Setting,
-  VideoPlay,
-  DataAnalysis,
-  User,
-  Platform,
-  Reading,
-  Bell,
-  List,
-  Box,
-  CircleCheck,
-  Stamp,
-  Expand,
-  Fold,
-  Delete,
-  SwitchButton,
-  Aim,
-} from "@element-plus/icons-vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { Bell, Expand, Fold, SwitchButton } from "@element-plus/icons-vue";
 import { alertApi } from "@/api/alert";
 import { useAuthStore } from "@/stores/auth";
-import { getJwtRole } from "@/utils/jwt";
+import { useAppStore } from "@/stores/app";
 import { STORAGE_TOKEN_KEY } from "@/utils/constants";
+import { breadcrumbFor, HOME_ITEM, visibleNavGroups } from "@/config/navigation";
+import CommandPalette from "@/components/CommandPalette.vue";
+import AlertDrawer from "@/components/AlertDrawer.vue";
+import { usePolling } from "@/composables/usePolling";
 
 const router = useRouter();
 const route = useRoute();
-const isCollapse = ref(false);
-const unacknowledgedCount = ref(0);
-let badgeTimer: ReturnType<typeof setInterval> | null = null;
-
-type MenuItem = {
-  path: string;
-  label: string;
-  icon: typeof Monitor;
-  meta?: { requiresAdmin?: boolean };
-};
-
-const allMenuItems: MenuItem[] = [
-  { path: "/", label: "实时监控", icon: Monitor },
-  { path: "/live", label: "作业检测", icon: Aim },
-  { path: "/sop", label: "SOP 配置", icon: Setting },
-  { path: "/workflow", label: "工艺工作台", icon: Setting },
-  { path: "/learning", label: "工位验证与学习", icon: Reading },
-  { path: "/stations", label: "工位管理", icon: Platform },
-  { path: "/workorders", label: "工单管理", icon: List },
-  { path: "/material-check", label: "物料校验", icon: Box },
-  { path: "/completion-check", label: "完工检验", icon: CircleCheck },
-  { path: "/alerts", label: "报警管理", icon: Bell },
-  { path: "/replay", label: "视频回放", icon: VideoPlay },
-  { path: "/report", label: "统计报表", icon: DataAnalysis },
-  { path: "/override-log", label: "放行审计", icon: Stamp, meta: { requiresAdmin: true } },
-  { path: "/deviations", label: "特批放行", icon: Stamp },
-  { path: "/users", label: "用户管理", icon: User, meta: { requiresAdmin: true } },
-  { path: "/lifecycle", label: "数据管理", icon: Delete, meta: { requiresAdmin: true } },
-  { path: "/notification", label: "通知配置", icon: Bell, meta: { requiresAdmin: true } },
-  { path: "/audit", label: "审计日志", icon: List, meta: { requiresAdmin: true } },
-];
-
-function jwtRole(): string | null {
-  const token = sessionStorage.getItem(STORAGE_TOKEN_KEY);
-  if (!token) return null;
-  return getJwtRole(token);
-}
-
-const isLoginPage = computed(() => route.path === "/login");
-
-const isAdmin = computed(() => {
-  void route.fullPath;
-  return jwtRole() === "admin";
-});
-
-const menuItems = computed(() =>
-  allMenuItems.filter((item) => !item.meta?.requiresAdmin || isAdmin.value)
-);
-
-const currentPageTitle = computed(() => {
-  const found = allMenuItems.find((m) => m.path === route.path);
-  return found?.label || "";
-});
-
 const auth = useAuthStore();
+const app = useAppStore();
+const unacknowledgedCount = ref(0);
+const isNarrow = ref(false);
+const mobileNavOpen = ref(false);
+
+const isBareLayout = computed(() =>
+  route.path === "/login" || route.name === "station-hud" || route.name === "network-error" || route.name === "not-found",
+);
+const badgePollEnabled = computed(() => !isBareLayout.value && Boolean(auth.token));
+const sidebarCollapsed = computed(() => !isNarrow.value && app.sidebarCollapsed);
+const sidebarWidth = computed(() => {
+  if (isNarrow.value) return "0px";
+  return sidebarCollapsed.value ? "64px" : "228px";
+});
+
+const groups = computed(() => visibleNavGroups(auth.role));
+const crumb = computed(() => breadcrumbFor(route.path));
 
 async function refreshBadge() {
-  if (!sessionStorage.getItem(STORAGE_TOKEN_KEY)) return;
+  if (!sessionStorage.getItem(STORAGE_TOKEN_KEY)) {
+    unacknowledgedCount.value = 0;
+    return;
+  }
   try {
     const { data } = await alertApi.unacknowledgedCount();
     unacknowledgedCount.value = data.count;
   } catch {
-    /* ignore when not logged in */
+    /* 未登录或会话切换时忽略角标失败 */
   }
+}
+
+const badgePoll = usePolling(refreshBadge, 10000, { enabled: badgePollEnabled });
+
+function syncNarrow() {
+  isNarrow.value = window.matchMedia("(max-width: 767px)").matches;
+  if (!isNarrow.value) mobileNavOpen.value = false;
+}
+
+function closeMobileNav() {
+  mobileNavOpen.value = false;
+}
+
+function toggleNav() {
+  if (isNarrow.value) {
+    mobileNavOpen.value = !mobileNavOpen.value;
+    return;
+  }
+  app.toggleSidebar();
 }
 
 function handleLogout() {
   auth.logout();
-  router.push("/login");
+  void router.replace("/login");
 }
 
+function onGlobalKey(event: KeyboardEvent) {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    app.commandPaletteOpen = true;
+  }
+}
+
+watch(
+  () => auth.sessionSeq,
+  () => {
+    unacknowledgedCount.value = 0;
+    app.alertDrawerOpen = false;
+    app.commandPaletteOpen = false;
+  },
+);
+
+watch(
+  () => route.path,
+  () => {
+    closeMobileNav();
+  },
+);
+
 onMounted(() => {
-  refreshBadge();
-  badgeTimer = setInterval(refreshBadge, 10000);
+  window.addEventListener("keydown", onGlobalKey);
+  syncNarrow();
+  window.addEventListener("resize", syncNarrow);
 });
 
 onUnmounted(() => {
-  if (badgeTimer) clearInterval(badgeTimer);
+  window.removeEventListener("keydown", onGlobalKey);
+  window.removeEventListener("resize", syncNarrow);
+  badgePoll.stop();
 });
 </script>
 
 <template>
-  <template v-if="isLoginPage || route.name === 'station-hud'">
+  <template v-if="isBareLayout">
     <RouterView />
   </template>
 
-  <el-container v-else class="app-layout">
-    <el-aside :width="isCollapse ? '64px' : '220px'" class="app-sidebar">
+  <el-container v-else class="app-layout" :class="{ 'is-narrow': isNarrow, 'is-drawer-open': mobileNavOpen }">
+    <div v-if="isNarrow && mobileNavOpen" class="nav-mask" @click="closeMobileNav" />
+    <el-aside :width="sidebarWidth" class="app-sidebar" :class="{ 'is-drawer': isNarrow, 'is-open': mobileNavOpen }">
       <div class="sidebar-brand">
         <span class="sidebar-tc-logo">
           <span class="tc-thunder">T</span><span class="tc-comm">c</span>
         </span>
-        <transition name="brand-fade">
-          <span v-if="!isCollapse" class="sidebar-brand-text">SOP 防呆</span>
-        </transition>
+        <span v-if="!sidebarCollapsed" class="sidebar-brand-text">SOP 防呆</span>
       </div>
 
       <el-scrollbar class="sidebar-scroll">
-        <el-menu
-          router
-          :collapse="isCollapse"
-          :default-active="$route.path"
-          background-color="transparent"
-          text-color="rgba(255,255,255,0.65)"
-          active-text-color="#ffffff"
-          :collapse-transition="false"
-          class="sidebar-menu"
-        >
-          <el-menu-item v-for="item in menuItems" :key="item.path" :index="item.path">
-            <el-icon><component :is="item.icon" /></el-icon>
-            <template #title>{{ item.label }}</template>
-          </el-menu-item>
-        </el-menu>
+        <nav class="sidebar-nav" aria-label="主导航">
+          <el-tooltip :disabled="!sidebarCollapsed" :content="HOME_ITEM.label" placement="right">
+            <router-link
+              :to="HOME_ITEM.path"
+              class="nav-item"
+              :class="{ 'is-active': route.path === '/' }"
+              @click="closeMobileNav"
+            >
+              <el-icon><component :is="HOME_ITEM.icon" /></el-icon>
+              <span v-if="!sidebarCollapsed">{{ HOME_ITEM.label }}</span>
+            </router-link>
+          </el-tooltip>
+
+          <section v-for="group in groups" :key="group.id" class="nav-group">
+            <p v-if="!sidebarCollapsed" class="nav-group__label">{{ group.label }}</p>
+            <el-tooltip
+              v-for="item in group.items"
+              :key="item.path"
+              :disabled="!sidebarCollapsed"
+              :content="item.label"
+              placement="right"
+            >
+              <router-link
+                :to="item.path"
+                class="nav-item"
+                :class="{ 'is-active': route.path === item.path }"
+                @click="closeMobileNav"
+              >
+                <el-icon><component :is="item.icon" /></el-icon>
+                <span v-if="!sidebarCollapsed">{{ item.label }}</span>
+              </router-link>
+            </el-tooltip>
+          </section>
+        </nav>
       </el-scrollbar>
     </el-aside>
 
     <el-container class="app-main-container">
       <el-header class="app-header">
         <div class="header-left">
-          <el-button text class="collapse-btn" @click="isCollapse = !isCollapse">
-            <el-icon :size="18"><component :is="isCollapse ? Expand : Fold" /></el-icon>
-          </el-button>
-          <span class="header-page-title">{{ currentPageTitle }}</span>
+          <button
+            type="button"
+            class="icon-btn"
+            :aria-label="isNarrow ? (mobileNavOpen ? '收起导航' : '打开导航') : (app.sidebarCollapsed ? '展开导航' : '折叠导航')"
+            @click="toggleNav()"
+          >
+            <el-icon :size="18"><component :is="(isNarrow ? !mobileNavOpen : app.sidebarCollapsed) ? Expand : Fold" /></el-icon>
+          </button>
+          <span class="header-crumb">{{ crumb.group }} / {{ crumb.title }}</span>
         </div>
 
+        <button type="button" class="cmd-trigger" aria-label="打开全局快速跳转" @click="app.commandPaletteOpen = true">
+          快速跳转
+          <kbd>⌘K</kbd>
+        </button>
+
         <div class="header-right">
+          <span class="header-scope">{{ app.dataScopeLabel }}</span>
+          <span v-if="app.lastSuccessAt" class="header-updated">更新 {{ app.lastSuccessAt }}</span>
           <el-badge :value="unacknowledgedCount" :hidden="unacknowledgedCount === 0" type="danger">
-            <el-button text class="header-icon-btn" @click="router.push('/alerts')">
+            <button
+              type="button"
+              class="icon-btn"
+              aria-label="打开告警速览，全部未确认（含搁置）"
+              @click="app.alertDrawerOpen = true"
+            >
               <el-icon :size="18"><Bell /></el-icon>
-            </el-button>
+            </button>
           </el-badge>
-          <el-tag
-            size="small"
-            :type="isAdmin ? 'warning' : 'info'"
-            effect="plain"
-            round
-            class="header-role-tag"
-          >
-            {{ isAdmin ? "管理员" : "操作员" }}
-          </el-tag>
-          <el-button text type="danger" class="header-logout-btn" @click="handleLogout">
-            <el-icon :size="16" style="margin-right: 4px"><SwitchButton /></el-icon>
+          <span class="role-capsule">{{ auth.roleName }}</span>
+          <button type="button" class="logout-btn" @click="handleLogout">
+            <el-icon :size="16"><SwitchButton /></el-icon>
             退出
-          </el-button>
+          </button>
         </div>
       </el-header>
 
@@ -179,23 +203,21 @@ onUnmounted(() => {
       </el-main>
     </el-container>
   </el-container>
+
+  <CommandPalette />
+  <AlertDrawer />
 </template>
 
 <style>
-body {
-  margin: 0;
-  font-family: -apple-system, "PingFang SC", "Microsoft YaHei", "Helvetica Neue", sans-serif;
-}
-
 .app-layout {
   height: 100vh;
 }
 
 .app-sidebar {
-  background: linear-gradient(180deg, #001529 0%, #001d3d 100%);
+  background: var(--sop-rail-bg);
   overflow: hidden;
-  transition: width var(--sop-transition);
-  border-right: 1px solid rgba(255, 255, 255, 0.04);
+  transition: width var(--sop-panel-ease);
+  border-right: 1px solid var(--sop-rail-border);
 }
 
 .sidebar-brand {
@@ -205,7 +227,7 @@ body {
   justify-content: center;
   gap: 10px;
   padding: 0 16px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  border-bottom: 1px solid var(--sop-rail-border);
 }
 
 .sidebar-tc-logo {
@@ -214,15 +236,14 @@ body {
   line-height: 1;
 }
 
+.tc-thunder,
+.tc-comm {
+  color: var(--sop-brand-crimson);
+}
+
 .tc-thunder {
   font-weight: 700;
   font-style: italic;
-  color: #e31b23;
-}
-
-.tc-comm {
-  font-weight: 400;
-  color: #e31b23;
 }
 
 .sidebar-brand-text {
@@ -233,55 +254,47 @@ body {
   white-space: nowrap;
 }
 
-.brand-fade-enter-active,
-.brand-fade-leave-active {
-  transition: opacity 0.2s, transform 0.2s;
-}
-
-.brand-fade-enter-from,
-.brand-fade-leave-to {
-  opacity: 0;
-  transform: translateX(-8px);
-}
-
 .sidebar-scroll {
   height: calc(100vh - var(--sop-header-h));
 }
 
-.sidebar-menu {
-  border-right: none !important;
-  padding: 8px;
+.sidebar-nav {
+  padding: 10px 8px 16px;
 }
 
-.sidebar-menu .el-menu-item {
-  border-radius: 8px;
+.nav-group {
+  margin-top: 12px;
+}
+
+.nav-group__label {
+  margin: 0 8px 6px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: rgba(255, 255, 255, 0.42);
+}
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 0 10px;
   margin-bottom: 2px;
-  height: 44px;
-  line-height: 44px;
-  font-size: 14px;
-  transition: all 0.2s;
+  border-radius: var(--sop-radius-ctrl);
+  color: rgba(255, 255, 255, 0.72);
+  text-decoration: none;
+  transition: background-color var(--sop-fast), color var(--sop-fast);
 }
 
-.sidebar-menu .el-menu-item:hover {
-  background: rgba(255, 255, 255, 0.06) !important;
+.nav-item:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: #fff;
 }
 
-.sidebar-menu .el-menu-item.is-active {
-  background: rgba(64, 158, 255, 0.15) !important;
-  color: #409eff !important;
-  font-weight: 600;
-}
-
-.sidebar-menu .el-menu-item.is-active::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 3px;
-  height: 20px;
-  border-radius: 0 3px 3px 0;
-  background: #409eff;
+.nav-item.is-active {
+  background: rgba(32, 84, 196, 0.28);
+  color: #fff;
+  box-shadow: inset 3px 0 0 #79dfff;
 }
 
 .app-header {
@@ -289,81 +302,117 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 20px !important;
-  background: #ffffff;
-  border-bottom: 1px solid #f0f0f0;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.04);
-}
-
-.header-left {
-  display: flex;
-  align-items: center;
   gap: 12px;
+  padding: 0 16px !important;
+  background: var(--sop-bg-panel);
+  border-bottom: 1px solid var(--sop-border);
 }
 
-.collapse-btn {
-  color: #606266 !important;
-  padding: 6px !important;
-  border-radius: 6px !important;
-}
-
-.collapse-btn:hover {
-  background: #f5f5f5 !important;
-}
-
-.header-page-title {
-  font-size: 15px;
-  font-weight: 600;
-  color: #1d2129;
-}
-
+.header-left,
 .header-right {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
 
-.header-icon-btn {
-  color: #606266 !important;
-  padding: 6px !important;
-  border-radius: 6px !important;
+.header-crumb {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--sop-text-primary);
 }
 
-.header-icon-btn:hover {
-  background: #f5f5f5 !important;
+.cmd-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 220px;
+  min-height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--sop-border);
+  border-radius: var(--sop-radius-ctrl);
+  background: var(--sop-bg-subtle);
+  color: var(--sop-text-secondary);
+  cursor: pointer;
 }
 
-.header-role-tag {
-  font-size: 12px !important;
+.cmd-trigger kbd {
+  margin-left: auto;
+  font-family: var(--sop-font-mono);
+  font-size: 11px;
 }
 
-.header-logout-btn {
-  font-size: 13px !important;
+.icon-btn,
+.logout-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--sop-radius-ctrl);
+  background: transparent;
+  color: var(--sop-text-secondary);
+  cursor: pointer;
+}
+
+.icon-btn:hover,
+.logout-btn:hover {
+  background: var(--sop-bg-hover);
+}
+
+.header-scope,
+.header-updated {
+  font-size: 12px;
+  color: var(--sop-text-secondary);
+}
+
+.role-capsule {
+  padding: 4px 8px;
+  border: 1px solid var(--sop-primary-border);
+  border-radius: 999px;
+  background: var(--sop-primary-soft);
+  color: var(--sop-primary);
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .app-content {
-  background: var(--sop-bg);
-  padding: 20px !important;
+  background: var(--sop-bg-page);
+  padding: 20px 24px !important;
   overflow-y: auto;
 }
 
-.app-content::-webkit-scrollbar {
-  width: 6px;
-}
-
-.app-content::-webkit-scrollbar-thumb {
-  background: #d4d4d4;
-  border-radius: 3px;
-}
-
-.app-content::-webkit-scrollbar-thumb:hover {
-  background: #b0b0b0;
-}
-
-@media (max-width: 768px) {
-  .header-role-tag,
-  .header-page-title {
+@media (max-width: 1100px) {
+  .cmd-trigger,
+  .header-scope,
+  .header-updated {
     display: none;
+  }
+}
+
+.nav-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  background: rgba(11, 18, 28, 0.46);
+}
+
+.app-sidebar.is-drawer {
+  position: fixed;
+  inset: 0 auto 0 0;
+  z-index: 40;
+  width: 228px !important;
+  transform: translateX(-100%);
+  transition: transform var(--sop-panel-ease);
+}
+
+.app-sidebar.is-drawer.is-open {
+  transform: translateX(0);
+}
+
+@media (max-width: 767px) {
+  .app-content {
+    padding: 16px !important;
   }
 }
 </style>

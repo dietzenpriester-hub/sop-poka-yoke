@@ -3,6 +3,7 @@ import api from "./index";
 export interface WorkflowDocument {
   schema_version: string;
   mode: string;
+  rule_version?: string;
   process: {
     id: string;
     revision: string;
@@ -11,6 +12,9 @@ export interface WorkflowDocument {
     controlled_slots?: string[];
     forbid_extra_parts?: boolean;
     invalidate_dependents_on_removal?: boolean;
+    layers?: Array<Record<string, unknown>>;
+    variant_schema?: Record<string, unknown>;
+    branches?: Array<Record<string, unknown>>;
   };
   station_profiles: Array<{
     station_code: string;
@@ -33,6 +37,12 @@ export interface WorkflowDocument {
       frame_height?: number;
       slots?: Record<string, number[]>;
     };
+    carrier?: {
+      mode?: string;
+      reference_rect?: number[];
+      min_confidence?: number;
+      max_tilt_deg?: number;
+    };
   }>;
 }
 
@@ -52,6 +62,8 @@ export const workflowApi = {
   calibrate: (body: FormData) => api.post("/workflow/calibrate", body),
   hud: (code: string) => api.get(`/workflow/hud/${encodeURIComponent(code)}`, { timeout: 3000 }),
   demo: () => api.get<WorkflowDocument>("/workflow/demo"),
+  presets: () => api.get<Record<string, WorkflowDocument>>("/workflow/presets"),
+
   validate: (document: WorkflowDocument, draft = true) =>
     api.post("/workflow/validate", { document, draft }),
   replay: (
@@ -60,7 +72,8 @@ export const workflowApi = {
     identity?: Record<string, unknown>,
     events?: Array<Record<string, unknown>>,
     evidence_mode?: "synthetic_demo" | "imported_events",
-  ) => api.post("/workflow/replay", { document, station_code, identity, events, evidence_mode }),
+    variant_params?: Record<string, unknown>,
+  ) => api.post("/workflow/replay", { document, station_code, identity, events, evidence_mode, variant_params }),
   saveDraft: (name: string, document: WorkflowDocument) =>
     api.post("/workflow/drafts", { name, document }),
   updateDraft: (

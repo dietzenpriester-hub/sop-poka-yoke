@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from "vue";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { User, Lock } from "@element-plus/icons-vue";
 import axios from "axios";
@@ -9,11 +9,20 @@ import { useAuthStore } from "@/stores/auth";
 import { parseErrorMsg } from "@/utils/httpError";
 
 const router = useRouter();
+const route = useRoute();
 const authStore = useAuthStore();
 const form = ref({ username: "", password: "" });
 const loading = ref(false);
 
+function safeRedirect(raw: unknown): string {
+  if (typeof raw !== "string") return "/";
+  if (!raw.startsWith("/") || raw.startsWith("//") || raw.includes("://")) return "/";
+  if (raw.startsWith("/login")) return "/";
+  return raw;
+}
+
 async function handleLogin() {
+  if (loading.value) return;
   if (!form.value.username || !form.value.password) {
     ElMessage.warning("请输入用户名和密码");
     return;
@@ -27,7 +36,7 @@ async function handleLogin() {
     }
     authStore.setToken(data.access_token);
     ElMessage.success("登录成功");
-    router.push("/");
+    await router.replace(safeRedirect(route.query.redirect));
   } catch (e) {
     if (axios.isAxiosError(e) && !e.response) {
       ElMessage.error("网络连接失败，请检查后端服务");
@@ -42,208 +51,232 @@ async function handleLogin() {
 
 <template>
   <div class="login-page">
-    <div class="login-bg-pattern" />
-
-    <div class="login-container">
-      <div class="login-brand">
-        <div class="login-logo-text">
-          <span class="logo-thunder">Thunder</span><span class="logo-comm">comm</span>
-        </div>
-        <h1 class="login-title">SOP 防呆系统</h1>
-        <p class="login-subtitle">智能作业防错 · AI 视觉引导</p>
+    <section class="login-stage" aria-hidden="true">
+      <div class="login-logo-text">
+        <span class="logo-thunder">Thunder</span><span class="logo-comm">comm</span>
       </div>
+      <h1>SOP 防呆系统</h1>
+      <p>四层防呆架构 · 现场核对与质量追溯</p>
+      <ol class="login-layers">
+        <li>
+          <span class="sop-num">01</span>
+          <div>
+            <strong>产线现场</strong>
+            <small>传感采集与工位画面</small>
+          </div>
+        </li>
+        <li>
+          <span class="sop-num">02</span>
+          <div>
+            <strong>边缘计算</strong>
+            <small>AI 推理与业务判定</small>
+          </div>
+        </li>
+        <li>
+          <span class="sop-num">03</span>
+          <div>
+            <strong>服务端</strong>
+            <small>数据持久化与系统集成</small>
+          </div>
+        </li>
+        <li>
+          <span class="sop-num">04</span>
+          <div>
+            <strong>管理端</strong>
+            <small>可视化配置与质量追溯</small>
+          </div>
+        </li>
+      </ol>
+      <div class="login-geometry">
+        <span /><span /><span /><span />
+      </div>
+    </section>
 
+    <section class="login-panel">
       <el-card class="login-card" shadow="never">
-        <h2 class="login-card-title">欢迎登录</h2>
-        <el-form :model="form" @submit.prevent="handleLogin" size="large">
+        <h2 class="login-card-title">登录工作台</h2>
+        <el-form :model="form" size="large" @submit.prevent="handleLogin">
           <el-form-item>
+            <label class="sr-only" for="login-username">用户名</label>
             <el-input
+              id="login-username"
               v-model="form.username"
               placeholder="用户名"
               :prefix-icon="User"
+              autocomplete="username"
+              aria-label="用户名"
               clearable
             />
           </el-form-item>
           <el-form-item>
+            <label class="sr-only" for="login-password">密码</label>
             <el-input
+              id="login-password"
               v-model="form.password"
               type="password"
               placeholder="密码"
               :prefix-icon="Lock"
+              autocomplete="current-password"
+              aria-label="密码"
               show-password
             />
           </el-form-item>
-          <el-form-item style="margin-bottom: 0">
+          <el-form-item class="login-submit">
             <el-button
               type="primary"
               class="login-btn"
               :loading="loading"
+              :disabled="loading"
               native-type="submit"
             >
-              {{ loading ? "登录中..." : "登 录" }}
+              {{ loading ? "登录中…" : "登 录" }}
             </el-button>
           </el-form-item>
         </el-form>
       </el-card>
-
-      <p class="login-footer">Thundercomm SOP Poka-Yoke v1.0.0</p>
-    </div>
+    </section>
   </div>
 </template>
 
 <style scoped>
 .login-page {
   min-height: 100vh;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: linear-gradient(135deg, #0c2135 0%, #143a5c 40%, #1a5276 70%, #1e6f9f 100%);
+  display: grid;
+  grid-template-columns: minmax(320px, 1.1fr) minmax(320px, 0.9fr);
+  background: var(--sop-rail-bg);
+}
+
+.login-stage {
   position: relative;
   overflow: hidden;
-}
-
-.login-bg-pattern {
-  position: absolute;
-  inset: 0;
-  background-image:
-    radial-gradient(circle at 20% 80%, rgba(64, 158, 255, 0.12) 0%, transparent 50%),
-    radial-gradient(circle at 80% 20%, rgba(103, 194, 58, 0.08) 0%, transparent 50%),
-    radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.02) 0%, transparent 70%);
-  animation: bgShift 20s ease-in-out infinite alternate;
-}
-
-@keyframes bgShift {
-  0% { opacity: 0.6; }
-  100% { opacity: 1; }
-}
-
-.login-container {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  animation: fadeUp 0.6s ease-out;
-}
-
-@keyframes fadeUp {
-  from {
-    opacity: 0;
-    transform: translateY(24px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.login-brand {
-  text-align: center;
-  margin-bottom: 32px;
+  padding: 56px 48px;
+  color: #fff;
+  background:
+    radial-gradient(circle at 18% 20%, rgba(32, 84, 196, 0.28), transparent 42%),
+    linear-gradient(160deg, #0b121c 0%, #131f2e 100%);
 }
 
 .login-logo-text {
-  font-size: 38px;
-  letter-spacing: 1px;
-  margin-bottom: 16px;
-  filter: drop-shadow(0 2px 8px rgba(227, 27, 35, 0.25));
+  font-size: 28px;
+  margin-bottom: 18px;
+}
+
+.logo-thunder,
+.logo-comm {
+  color: var(--sop-brand-crimson);
 }
 
 .logo-thunder {
   font-weight: 700;
-  color: #e31b23;
   font-style: italic;
 }
 
-.logo-comm {
-  font-weight: 400;
-  color: #e31b23;
-}
-
-.login-title {
-  font-size: 28px;
-  font-weight: 700;
-  color: #ffffff;
+.login-stage h1 {
   margin: 0;
-  letter-spacing: 2px;
+  font-size: 32px;
 }
 
-.login-subtitle {
-  font-size: 14px;
-  color: rgba(255, 255, 255, 0.55);
-  margin: 8px 0 0;
-  letter-spacing: 1px;
+.login-stage p {
+  margin: 10px 0 28px;
+  color: rgba(255, 255, 255, 0.62);
+}
+
+.login-layers {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+  max-width: 420px;
+}
+
+.login-layers li {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  padding: 12px 14px;
+  border: 1px solid var(--sop-rail-border);
+  border-radius: var(--sop-radius-panel);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.login-layers small {
+  display: block;
+  margin-top: 4px;
+  color: rgba(255, 255, 255, 0.56);
+}
+
+.login-geometry {
+  position: absolute;
+  right: 36px;
+  bottom: 36px;
+  display: grid;
+  grid-template-columns: repeat(2, 56px);
+  gap: 10px;
+}
+
+.login-geometry span {
+  width: 56px;
+  height: 56px;
+  border: 1px solid rgba(121, 223, 255, 0.28);
+  background: rgba(32, 84, 196, 0.12);
+}
+
+.login-geometry span:nth-child(2),
+.login-geometry span:nth-child(3) {
+  transform: rotate(12deg);
+}
+
+.login-panel {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 24px;
+  background: var(--sop-bg-page);
 }
 
 .login-card {
-  width: 400px;
-  max-width: 92vw;
-  border-radius: 16px !important;
-  border: 1px solid rgba(255, 255, 255, 0.08) !important;
-  background: rgba(255, 255, 255, 0.95) !important;
-  backdrop-filter: blur(12px);
-  box-shadow:
-    0 8px 32px rgba(0, 0, 0, 0.2),
-    0 0 0 1px rgba(255, 255, 255, 0.05);
-}
-
-.login-card :deep(.el-card__body) {
-  padding: 36px 32px;
+  width: min(420px, 100%);
+  border-radius: var(--sop-radius-lg) !important;
+  border: 1px solid var(--sop-border) !important;
 }
 
 .login-card-title {
-  font-size: 20px;
-  font-weight: 600;
-  color: #1d2129;
+  margin: 0 0 20px;
   text-align: center;
-  margin: 0 0 28px;
+  font-size: 18px;
 }
 
-.login-card :deep(.el-input__wrapper) {
-  border-radius: 10px;
-  padding: 4px 12px;
-  box-shadow: 0 0 0 1px #dcdfe6 inset;
-  transition: box-shadow 0.25s;
-}
-
-.login-card :deep(.el-input__wrapper:hover) {
-  box-shadow: 0 0 0 1px #c0c4cc inset;
-}
-
-.login-card :deep(.el-input__wrapper.is-focus) {
-  box-shadow: 0 0 0 2px var(--sop-primary) inset;
+.login-submit {
+  margin-bottom: 0;
 }
 
 .login-btn {
   width: 100%;
   height: 44px;
-  border-radius: 10px;
-  font-size: 15px;
-  font-weight: 600;
   letter-spacing: 4px;
-  background: linear-gradient(135deg, var(--sop-primary) 0%, var(--sop-primary-dark) 100%);
-  border: none;
-  transition: transform 0.2s, box-shadow 0.2s;
 }
 
-.login-btn:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 4px 16px rgba(64, 158, 255, 0.4);
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
 }
 
-.login-btn:active {
-  transform: translateY(0);
-}
+@media (max-width: 900px) {
+  .login-page {
+    grid-template-columns: 1fr;
+  }
 
-.login-footer {
-  margin-top: 24px;
-  font-size: 12px;
-  color: rgba(255, 255, 255, 0.3);
-  letter-spacing: 0.5px;
-}
+  .login-stage {
+    padding: 32px 24px 24px;
+  }
 
-@media (max-width: 480px) {
-  .login-title { font-size: 22px; }
-  .login-card :deep(.el-card__body) { padding: 28px 20px; }
+  .login-geometry {
+    display: none;
+  }
 }
 </style>

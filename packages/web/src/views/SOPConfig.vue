@@ -1,15 +1,17 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { ArrowDown, ArrowUp } from "@element-plus/icons-vue";
 import { sopApi, type SOPTemplate } from "@/api/sop";
 import { useAuthStore } from "@/stores/auth";
 import { getJwtRole } from "@/utils/jwt";
 import { parseErrorMsg } from "@/utils/httpError";
 import { formatDateTime } from "@/utils/date";
+import PageShell from "@/components/system/PageShell.vue";
+import ActionConfirmDialog from "@/components/system/ActionConfirmDialog.vue";
+import SopEditorDrawer from "@/components/sop/SopEditorDrawer.vue";
 import {
   emptyStep, normalizeStep, serializeStep, normalizeReleasePolicy,
-  isUnpublishedDraft, collectPublishBlockers, type SOPStep,
+  isUnpublishedDraft, isHistoricalOrDisabled, collectPublishBlockers, type SOPStep,
 } from "@/utils/sopTemplate";
 
 const ACTION_TYPE_OPTIONS = [
@@ -35,6 +37,9 @@ const editingLoading = ref(false);
 
 const dialogVisible = ref(false);
 const previewVisible = ref(false);
+const publishOpen = ref(false);
+const publishTarget = ref<SOPTemplate | null>(null);
+const publishSent = ref(false);
 const editingId = ref<number | null>(null);
 const editingDraft = ref(false);
 const previewTemplate = ref<SOPTemplate | null>(null);
@@ -54,29 +59,20 @@ const previewSteps = computed(() => {
   return t.steps.map((s) => normalizeStep(s as Record<string, unknown>));
 });
 
-function requiredObjectsInputValue(step: SOPStep): string {
-  return step.required_objects.join(", ");
-}
+const publishBlockers = computed(() =>
+  collectPublishBlockers({
+    steps: form.value.steps as unknown as Record<string, unknown>[],
+    release_policy: form.value.release_policy,
+  }),
+);
 
-function setRequiredObjectsFromInput(step: SOPStep, value: string): void {
-  step.required_objects = value
-    .split(/[,，]/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
-
-function setRoiFromInput(step: SOPStep, field: "source_roi" | "target_roi", value: string): void {
-  const textField = field === "source_roi" ? "source_roi_text" : "target_roi_text";
-  step[textField] = value;
-  const values = value.split(/[,，]/).map((s) => Number(s.trim()));
-  step[field] = values.length === 4 && values.every(Number.isFinite) ? values : [];
-}
+const activeTemplates = computed(() => templates.value.filter((item) => item.is_active));
+const historicalTemplates = computed(() => templates.value.filter((item) => isHistoricalOrDisabled(item)));
 
 async function loadTemplates() {
   loading.value = true;
   try {
-    const { data } = await sopApi.list();
-    templates.value = data;
+    templates.value = await sopApi.listAll();
   } catch (e) {
     ElMessage.error(parseErrorMsg(e, "加载失败"));
   } finally {
@@ -276,31 +272,31 @@ async function handlePublish(template: SOPTemplate): Promise<void> {
     ElMessage.warning("启用前必须明确物料核对与完工检查是否适用");
     return;
   }
-  try {
-    await ElMessageBox.confirm(
-      "确认后将生成新的启用版本供开测使用。原草稿保留供追溯。",
-      `确认启用「${template.name}」草稿 #${template.id}`,
-      { type: "warning", confirmButtonText: "确认启用", cancelButtonText: "取消" },
-    );
-  } catch (e) {
-    if (e !== "cancel") ElMessage.error(parseErrorMsg(e, "已取消启用"));
-    return;
-  }
+  publishTarget.value = template;
+  publishSent.value = false;
+  publishOpen.value = true;
+}
 
+async function confirmPublish(): Promise<void> {
+  const template = publishTarget.value;
+  const policy = template?.release_policy;
+  if (!template || !policy) return;
   publishing.value = true;
+  publishSent.value = true;
   try {
     const { data } = await sopApi.publish(template.id, {
       confirm: true,
       version: "1.0",
       release_policy: {
-        material_check_required: source.release_policy.material_check_required,
-        required_bom_items: source.release_policy.required_bom_items ?? [],
-        completion_check_required: source.release_policy.completion_check_required,
-        ...(source.release_policy.pilot ? { pilot: source.release_policy.pilot } : {}),
+        material_check_required: policy.material_check_required,
+        required_bom_items: policy.required_bom_items ?? [],
+        completion_check_required: policy.completion_check_required,
+        ...(policy.pilot ? { pilot: policy.pilot } : {}),
       },
     });
     ElMessage.success(`已启用新版本 ${data.version}（ID: ${data.id}），原草稿不可重复发布`);
     dialogVisible.value = false;
+    publishOpen.value = false;
     editingId.value = null;
     editingDraft.value = false;
     await reloadAll();
@@ -335,17 +331,16 @@ onMounted(reloadAll);
 </script>
 
 <template>
-  <div>
-    <div class="page-header">
-      <h2>SOP 模板管理</h2>
-      <div class="page-header-actions">
-        <el-button @click="$router.push('/workflow')">通用工艺工作台</el-button>
-        <el-button type="primary" @click="openCreateDialog">新建模板</el-button>
-      </div>
-    </div>
+  <PageShell title="SOP 模板管理" scope-label="启用中、历史版本与未发布草稿分栏展示">
+    <template #actions>
+      <el-button @click="$router.push('/workflow')">通用工艺工作台</el-button>
+      <el-button type="primary" @click="openCreateDialog">新建模板</el-button>
+    </template>
+    <p>启用中生产模板 {{ activeTemplates.length }} · 历史/停用 {{ historicalTemplates.length }} · 未发布草稿 {{ drafts.length }}</p>
 
+    <h3>启用中生产模板</h3>
     <div class="data-table">
-      <el-table :data="templates" v-loading="loading">
+      <el-table :data="activeTemplates" v-loading="loading">
         <el-table-column prop="id" label="ID" width="80" />
       <el-table-column prop="name" label="名称" min-width="120" />
       <el-table-column prop="version" label="版本" width="100" />
@@ -366,9 +361,26 @@ onMounted(reloadAll);
       </el-table>
     </div>
 
+    <h3>历史/停用版本</h3>
+    <div class="data-table">
+      <el-table :data="historicalTemplates">
+        <el-table-column prop="id" label="ID" width="80" />
+        <el-table-column prop="name" label="名称" min-width="120" />
+        <el-table-column prop="version" label="版本" width="100" />
+        <el-table-column label="状态" width="110">
+          <template #default>历史/停用</template>
+        </el-table-column>
+        <el-table-column label="操作" width="180">
+          <template #default="{ row }">
+            <el-button size="small" @click="openPreviewDialog(row)">预览</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
+
     <div v-if="isAdmin" class="draft-section">
       <div class="page-header">
-        <h2>学习草稿</h2>
+        <h2>未发布学习草稿</h2>
       </div>
       <el-alert
         title="学习产物须人工复核后才会生成草稿。草稿默认未启用，需管理员明确检查策略、必检物料和必做步骤并确认后，才会生成新的启用版本。"
@@ -404,202 +416,24 @@ onMounted(reloadAll);
       </div>
     </div>
 
-    <el-dialog
+    <SopEditorDrawer
       v-model="dialogVisible"
       :title="editingId === null ? '新建 SOP 模板' : (editingDraft ? '修订学习草稿' : '修订 SOP 模板')"
-      width="700px"
-      destroy-on-close
+      :form="form"
+      :editing-id="editingId"
+      :editing-draft="editingDraft"
+      :editing-loading="editingLoading"
+      :saving="saving"
+      :publishing="publishing"
+      :publish-blockers="publishBlockers"
+      :action-type-options="ACTION_TYPE_OPTIONS"
+      @save="handleSave"
       @closed="onEditDialogClosed"
-    >
-      <el-form v-loading="editingLoading" :model="form" label-width="100px">
-        <el-alert
-          v-if="editingId !== null && !editingDraft"
-          title="保存将生成新修订，原版本与已绑定工单保持不变。"
-          type="info"
-          :closable="false"
-          show-icon
-        />
-        <el-alert
-          v-if="editingDraft"
-          title="保存后请在学习草稿列表预览新修订，核对物料与完工策略后再确认启用。"
-          type="warning"
-          :closable="false"
-          show-icon
-        />
-        <el-divider content-position="left">基本信息</el-divider>
-        <el-form-item label="名称" required>
-          <el-input v-model="form.name" placeholder="模板名称" maxlength="100" show-word-limit />
-        </el-form-item>
-        <el-form-item label="版本">
-          <el-input
-            v-model="form.version"
-            :disabled="editingDraft"
-            :placeholder="editingDraft ? '草稿版本，启用时将生成 1.0' : '如 1.0；保留原值将自动生成新修订号'"
-            maxlength="20"
-          />
-        </el-form-item>
-        <el-form-item label="产品型号">
-          <el-input v-model="form.product_model" placeholder="可选" />
-        </el-form-item>
-        <el-form-item label="描述">
-          <el-input v-model="form.description" type="textarea" :rows="3" placeholder="模板说明" />
-        </el-form-item>
-
-        <el-divider content-position="left">放行要求</el-divider>
-        <el-form-item label="物料核对">
-          <el-radio-group v-model="form.release_policy.material_check_required">
-            <el-radio :value="true">必须完成</el-radio>
-            <el-radio :value="false">本工序不适用</el-radio>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item v-if="form.release_policy.material_check_required" label="必需物料">
-          <el-select
-            v-model="form.release_policy.required_bom_items"
-            multiple filterable allow-create default-first-option
-            style="width: 100%"
-            placeholder="输入物料编码并回车，逐项添加"
-          />
-        </el-form-item>
-        <el-alert
-          v-if="form.release_policy.material_check_required && !form.release_policy.required_bom_items.length"
-          title="必需物料清单未配置，工单不会自动放行。请补齐清单；无需物料核对时明确选择不适用。"
-          type="warning" :closable="false" show-icon
-        />
-        <el-form-item label="完工检查">
-          <el-radio-group v-model="form.release_policy.completion_check_required">
-            <el-radio :value="true">必须通过</el-radio>
-            <el-radio :value="false">本工序不适用</el-radio>
-          </el-radio-group>
-        </el-form-item>
-
-        <el-divider content-position="left">步骤</el-divider>
-        <div v-if="form.steps.length === 0" class="steps-empty">暂无步骤，请点击下方「添加步骤」</div>
-
-        <el-card
-          v-for="(step, index) in form.steps"
-          :key="step.clientKey"
-          shadow="never"
-          class="step-card"
-        >
-          <template #header>
-            <div class="step-card-header">
-              <span class="step-index">步骤 {{ index + 1 }}</span>
-              <div class="step-card-actions">
-                <el-button
-                  :disabled="index === 0"
-                  size="small"
-                  :icon="ArrowUp"
-                  circle
-                  title="上移"
-                  @click="moveStepUp(index)"
-                />
-                <el-button
-                  :disabled="index === form.steps.length - 1"
-                  size="small"
-                  :icon="ArrowDown"
-                  circle
-                  title="下移"
-                  @click="moveStepDown(index)"
-                />
-                <el-button size="small" type="danger" text @click="removeStep(index)">删除</el-button>
-              </div>
-            </div>
-          </template>
-
-          <el-form-item label="名称" :label-width="90">
-            <el-input v-model="step.name" placeholder="步骤名称" maxlength="200" show-word-limit />
-          </el-form-item>
-          <el-form-item label="描述" :label-width="90">
-            <el-input v-model="step.description" type="textarea" :rows="2" placeholder="步骤说明" />
-          </el-form-item>
-          <el-form-item label="动作类型" :label-width="90">
-            <el-select v-model="step.action_type" placeholder="选择类型" clearable style="width: 100%">
-              <el-option
-                v-for="opt in ACTION_TYPE_OPTIONS"
-                :key="opt.value"
-                :label="opt.label"
-                :value="opt.value"
-              />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="超时(秒)" :label-width="90">
-            <el-input-number v-model="step.timeout_seconds" :min="0" :step="1" style="width: 100%" />
-          </el-form-item>
-          <el-form-item label="可选" :label-width="90">
-            <el-checkbox v-model="step.is_optional">此步骤可跳过</el-checkbox>
-          </el-form-item>
-          <el-form-item label="必需对象" :label-width="90">
-            <el-input
-              :model-value="requiredObjectsInputValue(step)"
-              placeholder="逗号分隔，如：螺丝, 螺母"
-              @update:model-value="(v: string) => setRequiredObjectsFromInput(step, v ?? '')"
-            />
-          </el-form-item>
-          <el-form-item label="判定证据" :label-width="90">
-            <el-select v-model="step.evidence_mode" style="width: 100%">
-              <el-option label="VLM（兼容模式）" value="vlm" />
-              <el-option label="轨迹主判 + VLM复核" value="hybrid" />
-              <el-option label="仅轨迹主判" value="geometry" />
-            </el-select>
-          </el-form-item>
-          <template v-if="step.evidence_mode !== 'vlm'">
-            <el-form-item label="目标类别" :label-width="90">
-              <el-select v-model="step.object_class" filterable allow-create style="width: 100%" placeholder="cup 或 cell phone">
-                <el-option label="水杯 (cup)" value="cup" />
-                <el-option label="手机 (cell phone)" value="cell phone" />
-              </el-select>
-            </el-form-item>
-            <el-form-item label="检测别名" :label-width="90">
-              <el-select
-                v-model="step.detection_classes"
-                multiple
-                filterable
-                allow-create
-                default-first-option
-                style="width: 100%"
-                placeholder="可选：现场模型实际输出类别"
-              >
-                <el-option label="cup" value="cup" />
-                <el-option label="bottle" value="bottle" />
-                <el-option label="cell phone" value="cell phone" />
-              </el-select>
-            </el-form-item>
-            <el-form-item label="源 ROI" :label-width="90">
-              <el-input
-                :model-value="step.source_roi_text"
-                placeholder="归一化 x1,y1,x2,y2；取起步骤必填"
-                @update:model-value="(v: string) => setRoiFromInput(step, 'source_roi', v ?? '')"
-              />
-            </el-form-item>
-            <el-form-item label="目标 ROI" :label-width="90">
-              <el-input
-                :model-value="step.target_roi_text"
-                placeholder="归一化 x1,y1,x2,y2；放置步骤必填"
-                @update:model-value="(v: string) => setRoiFromInput(step, 'target_roi', v ?? '')"
-              />
-            </el-form-item>
-            <el-form-item label="最小位移" :label-width="90">
-              <el-input-number v-model="step.min_displacement" :min="0.01" :max="1" :step="0.01" style="width: 100%" />
-            </el-form-item>
-            <el-form-item label="稳定帧数" :label-width="90">
-              <el-input-number v-model="step.stable_frames" :min="1" :max="30" :step="1" style="width: 100%" />
-            </el-form-item>
-            <el-form-item v-if="step.action_type === 'pick'" label="遮挡取起" :label-width="90">
-              <el-checkbox v-model="step.allow_disappearance">
-                允许“源区有物→运动中连续消失”作为取起证据
-              </el-checkbox>
-            </el-form-item>
-          </template>
-        </el-card>
-
-        <el-button class="add-step-btn" type="primary" plain @click="addStep">添加步骤</el-button>
-      </el-form>
-
-      <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" :disabled="editingLoading || publishing" @click="handleSave">{{ editingId === null ? "创建" : (editingDraft ? "保存草稿修订" : "保存为新修订") }}</el-button>
-      </template>
-    </el-dialog>
+      @add-step="addStep"
+      @remove-step="removeStep"
+      @move-step-up="moveStepUp"
+      @move-step-down="moveStepDown"
+    />
 
     <el-dialog v-model="previewVisible" title="模板预览" width="700px" destroy-on-close>
       <template v-if="previewTemplate">
@@ -660,7 +494,17 @@ onMounted(reloadAll);
         <el-empty v-else description="暂无步骤" />
       </template>
     </el-dialog>
-  </div>
+    <ActionConfirmDialog
+      v-model="publishOpen"
+      title="确认启用草稿"
+      :target="publishTarget ? `${publishTarget.name} #${publishTarget.id}` : ''"
+      impact="确认后将生成新的启用版本供开测使用。原草稿保留供追溯。"
+      confirm-label="确认启用"
+      :submitting="publishing"
+      :request-sent="publishSent"
+      @confirm="confirmPublish"
+    />
+  </PageShell>
 </template>
 
 <style scoped>

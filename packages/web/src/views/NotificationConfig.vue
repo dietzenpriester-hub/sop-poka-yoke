@@ -3,9 +3,11 @@ import { ref, onMounted } from "vue";
 import { ElMessage } from "element-plus";
 import api from "@/api/index";
 import { parseErrorMsg } from "@/utils/httpError";
+import PageShell from "@/components/system/PageShell.vue";
 
 const loading = ref(false);
 const testing = ref(false);
+const savedMaskedUrl = ref("");
 
 const config = ref({
   webhook_url: "",
@@ -13,11 +15,16 @@ const config = ref({
   min_severity: "WARN",
 });
 
+function isMasked(url: string): boolean {
+  return url.includes("*") || url.includes("…") || url.includes("...");
+}
+
 async function loadConfig() {
   loading.value = true;
   try {
     const { data } = await api.get("/notification/config");
     config.value = data;
+    savedMaskedUrl.value = typeof data.webhook_url === "string" ? data.webhook_url : "";
   } catch (e) {
     ElMessage.error(parseErrorMsg(e, "加载配置失败"));
   } finally {
@@ -28,8 +35,17 @@ async function loadConfig() {
 async function saveConfig() {
   loading.value = true;
   try {
-    await api.put("/notification/config", config.value);
+    const payload = {
+      enabled: config.value.enabled,
+      min_severity: config.value.min_severity,
+      webhook_url: config.value.webhook_url,
+    };
+    if (!payload.webhook_url || payload.webhook_url === savedMaskedUrl.value || isMasked(payload.webhook_url)) {
+      delete (payload as { webhook_url?: string }).webhook_url;
+    }
+    await api.put("/notification/config", payload);
     ElMessage.success("通知配置已保存");
+    await loadConfig();
   } catch (e) {
     ElMessage.error(parseErrorMsg(e, "保存失败"));
   } finally {
@@ -40,6 +56,7 @@ async function saveConfig() {
 async function testNotification() {
   testing.value = true;
   try {
+    ElMessage.info("将使用已保存的通知目标发送测试，不会使用未保存的输入。");
     const { data } = await api.post("/notification/test");
     if (data.success) {
       ElMessage.success("测试消息发送成功，请在飞书查看");
@@ -57,22 +74,10 @@ onMounted(loadConfig);
 </script>
 
 <template>
-  <div>
-    <div class="page-header">
-      <h2>通知配置</h2>
-    </div>
-
+  <PageShell title="通知配置" scope-label="Webhook 掩码未改动时不回写">
     <el-card v-loading="loading">
       <template #header>
-        <div style="display: flex; align-items: center; gap: 8px">
-          <img
-            src="https://sf3-scmcdn-cn.feishucdn.com/ccm/pc/web/resource/bear/src/assets/lark-icon.svg"
-            alt="飞书"
-            style="width: 24px; height: 24px"
-            onerror="this.style.display='none'"
-          />
-          <span style="font-weight: 600">飞书机器人通知</span>
-        </div>
+        <span style="font-weight: 600">飞书机器人通知</span>
       </template>
 
       <el-form label-width="120px" style="max-width: 600px">
@@ -83,11 +88,11 @@ onMounted(loadConfig);
         <el-form-item label="Webhook URL">
           <el-input
             v-model="config.webhook_url"
-            placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/xxx"
+            placeholder="未改动请保持掩码；填写新地址才会覆盖"
             clearable
           />
           <div style="color: #909399; font-size: 12px; margin-top: 4px; line-height: 1.6">
-            在飞书群 → 设置 → 群机器人 → 自定义机器人 → 获取 Webhook URL
+            已保存地址以掩码展示。未改动保存时不会把掩码写回服务器。
           </div>
         </el-form-item>
 
@@ -106,35 +111,12 @@ onMounted(loadConfig);
           <el-button
             @click="testNotification"
             :loading="testing"
-            :disabled="!config.webhook_url"
+            :disabled="!savedMaskedUrl"
           >
             发送测试消息
           </el-button>
         </el-form-item>
       </el-form>
     </el-card>
-
-    <el-card style="margin-top: 16px">
-      <template #header>
-        <span style="font-weight: 600">使用说明</span>
-      </template>
-      <div style="line-height: 2; color: #606266; font-size: 14px">
-        <p><strong>1. 创建飞书机器人</strong></p>
-        <p style="padding-left: 16px">打开飞书群 → 设置 → 群机器人 → 添加机器人 → 自定义机器人</p>
-        <p><strong>2. 复制 Webhook URL</strong></p>
-        <p style="padding-left: 16px">创建后会显示 Webhook 地址，复制粘贴到上方输入框</p>
-        <p><strong>3. 配置推送级别</strong></p>
-        <p style="padding-left: 16px">
-          <el-tag size="small" type="info" style="margin-right: 4px">信息</el-tag>
-          所有告警都推送 ·
-          <el-tag size="small" type="warning" style="margin-right: 4px">警告</el-tag>
-          推送警告和严重 ·
-          <el-tag size="small" type="danger">严重</el-tag>
-          仅推送严重告警
-        </p>
-        <p><strong>4. 告警消息示例</strong></p>
-        <p style="padding-left: 16px">当系统检测到异常时，飞书群将收到包含告警类型、工位、严重级别等信息的卡片消息</p>
-      </div>
-    </el-card>
-  </div>
+  </PageShell>
 </template>

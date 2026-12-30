@@ -12,6 +12,27 @@ export default defineConfig({
       "@": resolve(__dirname, "src"),
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id: string) {
+          if (id.includes("node_modules/vue/") || id.includes("node_modules/vue-router") || id.includes("node_modules/pinia")) {
+            return "vue-core";
+          }
+          if (id.includes("node_modules/@element-plus/icons-vue")) {
+            return "el-icons";
+          }
+          if (id.includes("node_modules/element-plus")) {
+            return "element-plus";
+          }
+          if (id.includes("node_modules/echarts") || id.includes("node_modules/zrender")) {
+            return "echarts-core";
+          }
+          return undefined;
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     proxy: {

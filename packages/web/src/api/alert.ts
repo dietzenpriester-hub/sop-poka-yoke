@@ -52,5 +52,5 @@ export const alertApi = {
   acknowledge: (id: number) => api.put(`/alert/${id}/acknowledge`),
 
   batchAcknowledge: (ids: number[]) =>
-    api.put("/alert/batch-acknowledge", { alert_ids: ids }),
+    api.put<{ message: string; acknowledged_ids: number[] }>("/alert/batch-acknowledge", { alert_ids: ids }),
 };

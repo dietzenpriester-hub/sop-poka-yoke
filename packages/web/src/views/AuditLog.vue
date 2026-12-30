@@ -3,6 +3,9 @@ import { ref, onMounted } from "vue";
 import { ElMessage } from "element-plus";
 import api from "@/api/index";
 import { parseErrorMsg } from "@/utils/httpError";
+import PageShell from "@/components/system/PageShell.vue";
+import JsonCodeViewer from "@/components/system/JsonCodeViewer.vue";
+import MasterDetailLayout from "@/components/system/MasterDetailLayout.vue";
 
 interface AuditItem {
   id: number;
@@ -28,8 +31,11 @@ const filters = ref({
 });
 
 const pagination = ref({ skip: 0, limit: 50 });
+const selected = ref<AuditItem | null>(null);
+let reqId = 0;
 
 async function loadLogs() {
+  const ticket = ++reqId;
   loading.value = true;
   try {
     const params: Record<string, string | number> = {
@@ -41,12 +47,14 @@ async function loadLogs() {
     if (filters.value.username) params.username = filters.value.username;
 
     const { data } = await api.get("/audit/", { params });
+    if (ticket !== reqId) return;
     items.value = data.items;
     total.value = data.total;
   } catch (e) {
+    if (ticket !== reqId) return;
     ElMessage.error(parseErrorMsg(e, "加载审计日志失败"));
   } finally {
-    loading.value = false;
+    if (ticket === reqId) loading.value = false;
   }
 }
 
@@ -81,12 +89,20 @@ function statusTagType(code: number): "success" | "danger" | "warning" | "info" 
 
 function handleSearch() {
   pagination.value.skip = 0;
+  selected.value = null;
   loadLogs();
 }
 
 function handleReset() {
   filters.value = { action: "", resource: "", username: "" };
   pagination.value = { skip: 0, limit: 50 };
+  selected.value = null;
+  loadLogs();
+}
+
+function onFilterChange() {
+  pagination.value.skip = 0;
+  selected.value = null;
   loadLogs();
 }
 
@@ -105,15 +121,11 @@ onMounted(loadLogs);
 </script>
 
 <template>
-  <div>
-    <div class="page-header">
-      <h2>审计日志</h2>
-    </div>
-
+  <PageShell title="审计日志" scope-label="筛选变化会回到第 1 页并丢弃旧页响应">
     <el-card style="margin-bottom: 16px">
       <el-form :inline="true" :model="filters">
         <el-form-item label="操作类型">
-          <el-select v-model="filters.action" clearable placeholder="全部">
+          <el-select v-model="filters.action" clearable placeholder="全部" @change="onFilterChange">
             <el-option label="创建" value="create" />
             <el-option label="更新" value="update" />
             <el-option label="删除" value="delete" />
@@ -122,7 +134,7 @@ onMounted(loadLogs);
           </el-select>
         </el-form-item>
         <el-form-item label="资源">
-          <el-select v-model="filters.resource" clearable placeholder="全部">
+          <el-select v-model="filters.resource" clearable placeholder="全部" @change="onFilterChange">
             <el-option label="工单" value="workorder" />
             <el-option label="报警" value="alert" />
             <el-option label="SOP 模板" value="sop" />
@@ -141,8 +153,13 @@ onMounted(loadLogs);
       </el-form>
     </el-card>
 
-    <el-card v-loading="loading">
-      <el-table :data="items" stripe>
+    <MasterDetailLayout
+      :selected-key="selected?.id ?? null"
+      :detail-title="selected ? `审计 #${selected.id}` : ''"
+      @close="selected = null"
+    >
+      <template #list>
+      <el-table :data="items" stripe v-loading="loading" @row-click="(row: AuditItem) => selected = row">
         <el-table-column prop="id" label="ID" width="70" />
         <el-table-column prop="username" label="用户" width="80" />
         <el-table-column label="操作" width="100">
@@ -178,6 +195,10 @@ onMounted(loadLogs);
         :page-size="pagination.limit"
         @current-change="handlePageChange"
       />
-    </el-card>
-  </div>
+      </template>
+      <template #detail>
+        <JsonCodeViewer v-if="selected" :value="selected" />
+      </template>
+    </MasterDetailLayout>
+  </PageShell>
 </template>

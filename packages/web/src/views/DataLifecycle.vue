@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted, computed } from "vue";
-import { ElMessage, ElMessageBox } from "element-plus";
+import { ElMessage } from "element-plus";
 import { Refresh } from "@element-plus/icons-vue";
 import {
   lifecycleApi,
@@ -10,11 +10,17 @@ import {
 } from "@/api/lifecycle";
 import { parseErrorMsg } from "@/utils/httpError";
 import { formatDateTime } from "@/utils/date";
+import PageShell from "@/components/system/PageShell.vue";
+import ActionConfirmDialog from "@/components/system/ActionConfirmDialog.vue";
 
 const loading = ref(false);
 const stats = ref<StorageStats | null>(null);
 const policies = ref<RetentionPolicy[]>([]);
 const history = ref<CleanupLog[]>([]);
+const previewOpen = ref(false);
+const executeOpen = ref(false);
+const confirmBusy = ref(false);
+const confirmSent = ref(false);
 
 const expiredKeys = [
   { key: "step_ok", label: "OK 截图" },
@@ -69,53 +75,61 @@ async function loadAll() {
   }
 }
 
-async function previewCleanup() {
+function previewCleanup() {
+  previewOpen.value = true;
+  confirmSent.value = false;
+}
+
+function executeCleanup() {
+  executeOpen.value = true;
+  confirmSent.value = false;
+}
+
+async function confirmPreview() {
+  confirmBusy.value = true;
+  confirmSent.value = true;
   try {
-    await ElMessageBox.confirm(
-      "预览模式不会删除任何对象，仅统计将要清理的记录与对象数量。是否继续？",
-      "预览清理",
-      { type: "info", confirmButtonText: "开始预览", cancelButtonText: "取消" }
-    );
-    loading.value = true;
     const { data } = await lifecycleApi.runCleanup(true);
     ElMessage.success(data.message);
+    previewOpen.value = false;
     await loadAll();
   } catch (e: unknown) {
-    if (e !== "cancel") ElMessage.error(parseErrorMsg(e, "预览失败"));
+    ElMessage.error(parseErrorMsg(e, "预览失败"));
   } finally {
-    loading.value = false;
+    confirmBusy.value = false;
   }
 }
 
-async function executeCleanup() {
+async function confirmExecute() {
+  confirmBusy.value = true;
+  confirmSent.value = true;
   try {
-    await ElMessageBox.confirm(
-      "将按保留策略永久删除过期媒体文件并清空数据库中的 URL，此操作不可恢复。确定执行？",
-      "执行清理",
-      { type: "warning", confirmButtonText: "确定执行", cancelButtonText: "取消" }
-    );
-    loading.value = true;
     const { data } = await lifecycleApi.runCleanup(false);
     ElMessage.success(data.message);
+    executeOpen.value = false;
     await loadAll();
   } catch (e: unknown) {
-    if (e !== "cancel") ElMessage.error(parseErrorMsg(e, "清理失败"));
+    ElMessage.error(parseErrorMsg(e, "清理失败"));
   } finally {
-    loading.value = false;
+    confirmBusy.value = false;
   }
+}
+
+function historyMode(row: CleanupLog): string {
+  const raw = row as CleanupLog & { dry_run?: boolean };
+  if (raw.dry_run === true) return "预览 dry_run";
+  if (raw.dry_run === false) return "正式清理";
+  return "未标明模式，不能视为已物理删除";
 }
 
 onMounted(() => loadAll());
 </script>
 
 <template>
-  <div v-loading="loading">
-    <div class="page-header">
-      <h2>数据生命周期</h2>
-      <div class="page-header-actions">
-        <el-button type="primary" :icon="Refresh" @click="loadAll">刷新</el-button>
-      </div>
-    </div>
+  <PageShell title="数据生命周期" scope-label="预览 dry_run 与正式清理严格分开" :refreshing="loading">
+    <template #actions>
+      <el-button type="primary" :icon="Refresh" @click="loadAll">刷新</el-button>
+    </template>
 
     <el-row :gutter="16" style="margin-bottom: 16px">
       <el-col :xs="24" :sm="12" :md="8" :lg="4" style="margin-bottom: 12px">
@@ -185,6 +199,9 @@ onMounted(() => loadAll());
       <el-table :data="history" stripe size="small" max-height="420">
         <el-table-column prop="id" label="ID" width="70" />
         <el-table-column prop="cleanup_type" label="类型" width="100" />
+        <el-table-column label="模式" min-width="180">
+          <template #default="{ row }">{{ historyMode(row) }}</template>
+        </el-table-column>
         <el-table-column prop="records_cleaned" label="记录数" width="90" />
         <el-table-column prop="objects_deleted" label="对象数" width="90" />
         <el-table-column prop="bytes_freed" label="释放(MB)" width="100" />
@@ -202,5 +219,25 @@ onMounted(() => loadAll());
         </el-table-column>
       </el-table>
     </el-card>
-  </div>
+    <ActionConfirmDialog
+      v-model="previewOpen"
+      title="预览清理"
+      target="过期媒体与记录"
+      impact="将发送 dry_run=true，不会删除任何对象。"
+      confirm-label="开始预览"
+      :submitting="confirmBusy"
+      :request-sent="confirmSent"
+      @confirm="confirmPreview"
+    />
+    <ActionConfirmDialog
+      v-model="executeOpen"
+      title="执行正式清理"
+      target="过期媒体与记录"
+      impact="将发送 dry_run=false，永久删除过期媒体并清空 URL，不可恢复。"
+      confirm-label="确定执行"
+      :submitting="confirmBusy"
+      :request-sent="confirmSent"
+      @confirm="confirmExecute"
+    />
+  </PageShell>
 </template>

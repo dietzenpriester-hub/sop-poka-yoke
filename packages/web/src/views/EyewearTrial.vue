@@ -148,6 +148,7 @@ onMounted(() => { void refresh(); });
       <el-button v-else-if="report" :disabled="busy" @click="editing = false; error = ''">返回报告</el-button>
     </div>
     <el-alert v-if="error" :title="error" :closable="false" type="error" show-icon />
+    <p>流程：标准与待测资料 → 三区框选标定 → 工单与双码回执 → 逐件证据与步骤复核。原始判定与人工复核意见分开显示。</p>
     <el-card v-if="editing" shadow="never">
       <template #header>验证配置 · 固定机位 9821</template>
       <el-form :disabled="busy" label-position="top" @submit.prevent="submit">

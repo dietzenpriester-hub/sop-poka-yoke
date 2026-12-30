@@ -8,15 +8,11 @@ const router = useRouter();
   <div class="error-page">
     <div class="error-content">
       <div class="error-code">404</div>
-      <h2 class="error-title">页面未找到</h2>
-      <p class="error-desc">抱歉，您访问的页面不存在或已被移除。</p>
+      <h1 class="error-title">页面未找到</h1>
+      <p class="error-desc">该地址没有对应页面。返回操作不会重放任何写请求。</p>
       <div class="error-actions">
-        <el-button type="primary" size="large" @click="router.push('/')">
-          返回首页
-        </el-button>
-        <el-button size="large" @click="router.back()">
-          返回上页
-        </el-button>
+        <el-button type="primary" size="large" @click="router.replace('/')">返回首页</el-button>
+        <el-button size="large" @click="router.back()">返回上页</el-button>
       </div>
     </div>
   </div>
@@ -32,25 +28,22 @@ const router = useRouter();
 }
 
 .error-code {
-  font-size: 120px;
+  font-size: 72px;
   font-weight: 800;
   line-height: 1;
-  background: linear-gradient(135deg, var(--sop-primary), var(--sop-primary-light));
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
+  color: var(--sop-primary);
   margin-bottom: 12px;
 }
 
 .error-title {
   font-size: 24px;
-  color: #303133;
+  color: var(--sop-text-primary);
   margin: 0 0 12px;
 }
 
 .error-desc {
   font-size: 15px;
-  color: #909399;
+  color: var(--sop-text-secondary);
   margin: 0 0 32px;
 }
 

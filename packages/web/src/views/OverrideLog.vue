@@ -5,6 +5,10 @@ import { useECharts } from "@/composables/useECharts";
 import { overrideLogApi, type OverrideLogItem, type OverrideStats } from "@/api/overrideLog";
 import { parseErrorMsg } from "@/utils/httpError";
 import { formatDateTime } from "@/utils/date";
+import PageShell from "@/components/system/PageShell.vue";
+import MetricStrip from "@/components/system/MetricStrip.vue";
+import FilterToolbar from "@/components/system/FilterToolbar.vue";
+import DataPanel from "@/components/system/DataPanel.vue";
 
 const stats = ref<OverrideStats | null>(null);
 const statsLoading = ref(false);
@@ -22,6 +26,11 @@ const page = ref(1);
 const pageSize = ref(20);
 
 const { chartRef: trendChartRef, setOption: setTrendOption, resize } = useECharts();
+
+function sopToken(name: string, fallback: string): string {
+  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return value || fallback;
+}
 
 function applyTrendChart() {
   const s = stats.value;
@@ -41,7 +50,7 @@ function applyTrendChart() {
         name: "放行次数",
         type: "bar",
         data: s.daily_counts.map((d) => d.count),
-        itemStyle: { color: "#e6a23c" },
+        itemStyle: { color: sopToken("--sop-review", "#924500") },
       },
     ],
   });
@@ -110,86 +119,57 @@ onMounted(() => {
 </script>
 
 <template>
-  <div>
+  <PageShell title="强制放行审计" scope-label="全局趋势图未绑定明细筛选条件">
     <el-alert
       type="warning"
       show-icon
       :closable="false"
       title="强制放行审计"
       description="本页记录工牌强制放行操作，含敏感审计数据，仅管理员可访问。"
-      style="margin-bottom: 16px"
+      class="audit-alert"
     />
 
-    <div class="page-header">
-      <h2>强制放行审计</h2>
-      <div class="page-header-actions">
-        <el-button type="primary" :loading="statsLoading || listLoading" @click="loadStats(); loadList()">
-          刷新
-        </el-button>
-      </div>
+    <template #actions>
+      <el-button type="primary" :loading="statsLoading || listLoading" @click="loadStats(); loadList()">
+        刷新
+      </el-button>
+    </template>
+    <p>下方明细可按工单、工牌与日期筛选；顶部近 30 日趋势为全局统计，不随明细筛选变化。</p>
+
+    <MetricStrip :items="[{ key: 'total', label: '总放行次数', value: String(stats?.total ?? 0), tone: 'review' }]" />
+    <div class="override-grid" v-loading="statsLoading">
+      <DataPanel title="趋势（近 30 天）">
+        <div ref="trendChartRef" class="chart" />
+      </DataPanel>
+      <DataPanel title="高频放行操作员" :empty="!(stats?.top_operators?.length)" empty-title="暂无数据">
+        <el-table :data="stats?.top_operators ?? []" size="small" max-height="260">
+          <el-table-column prop="badge" label="工牌" show-overflow-tooltip />
+          <el-table-column prop="count" label="次数" width="70" />
+        </el-table>
+      </DataPanel>
     </div>
 
-    <!-- 统计 -->
-    <el-row :gutter="16" style="margin-top: 16px" v-loading="statsLoading">
-      <el-col :xs="24" :md="6">
-        <el-card shadow="hover" class="stat-card">
-          <template #header>总放行次数</template>
-          <div class="stat-value" :style="{ color: '#e6a23c' }">
-            {{ stats?.total ?? 0 }}
-          </div>
-        </el-card>
-      </el-col>
-      <el-col :xs="24" :md="12">
-        <el-card shadow="hover" class="section-card">
-          <template #header>趋势（近 30 天）</template>
-          <div ref="trendChartRef" style="height: 320px; width: 100%" />
-        </el-card>
-      </el-col>
-      <el-col :xs="24" :md="6">
-        <el-card shadow="hover" class="section-card">
-          <template #header>高频放行操作员</template>
-          <el-table :data="stats?.top_operators ?? []" size="small" max-height="260">
-            <el-table-column prop="badge" label="工牌" show-overflow-tooltip />
-            <el-table-column prop="count" label="次数" width="70" />
-          </el-table>
-          <div v-if="!(stats?.top_operators?.length)" style="color: #909399; padding: 8px 0">
-            暂无数据
-          </div>
-        </el-card>
-      </el-col>
-    </el-row>
+    <FilterToolbar
+      :active-count="[filters.workorder_id, filters.operator_badge, filters.dateRange].filter(Boolean).length"
+      @search="handleSearch"
+      @clear="handleReset"
+    >
+      <el-input-number v-model="filters.workorder_id" :min="1" :controls="false" placeholder="工单 ID" clearable class="filter-id" />
+      <el-input v-model="filters.operator_badge" clearable placeholder="工牌号" class="filter-badge" />
+      <el-date-picker
+        v-model="filters.dateRange"
+        type="daterange"
+        range-separator="至"
+        start-placeholder="开始日期"
+        end-placeholder="结束日期"
+        value-format="YYYY-MM-DD"
+        clearable
+        class="filter-range"
+      />
+    </FilterToolbar>
 
-    <!-- 筛选 -->
-    <el-card class="filter-card" shadow="never">
-      <el-form :inline="true" @submit.prevent="handleSearch">
-        <el-form-item label="工单 ID">
-          <el-input-number v-model="filters.workorder_id" :min="1" :controls="false" placeholder="工单 ID" clearable style="width: 140px" />
-        </el-form-item>
-        <el-form-item label="操作员工牌">
-          <el-input v-model="filters.operator_badge" clearable placeholder="工牌号" style="width: 160px" />
-        </el-form-item>
-        <el-form-item label="时间范围">
-          <el-date-picker
-            v-model="filters.dateRange"
-            type="daterange"
-            range-separator="至"
-            start-placeholder="开始日期"
-            end-placeholder="结束日期"
-            value-format="YYYY-MM-DD"
-            clearable
-            style="width: 280px"
-          />
-        </el-form-item>
-        <el-form-item>
-          <el-button type="primary" @click="handleSearch">查询</el-button>
-          <el-button @click="handleReset">重置</el-button>
-        </el-form-item>
-      </el-form>
-    </el-card>
-
-    <!-- 表格 -->
-    <div class="data-table">
-    <el-table :data="rows" v-loading="listLoading" border>
+    <DataPanel title="放行明细" :loading="listLoading" :empty="!listLoading && rows.length === 0">
+    <el-table :data="rows" border>
       <el-table-column prop="id" label="ID" width="70" />
       <el-table-column prop="workorder_id" label="工单 ID" width="100" />
       <el-table-column prop="step_index" label="步骤序号" width="100" />
@@ -199,7 +179,7 @@ onMounted(() => {
           <el-tooltip v-if="row.reason" :content="row.reason" placement="top">
             <span>{{ row.reason }}</span>
           </el-tooltip>
-          <span v-else style="color: #c0c4cc">—</span>
+          <span v-else class="muted">—</span>
         </template>
       </el-table-column>
       <el-table-column label="视频" width="100">
@@ -210,14 +190,14 @@ onMounted(() => {
             target="_blank"
             type="primary"
           >查看</el-link>
-          <span v-else style="color: #c0c4cc">—</span>
+          <span v-else class="muted">—</span>
         </template>
       </el-table-column>
       <el-table-column prop="created_at" label="时间" width="180">
         <template #default="{ row }">{{ formatDateTime(row.created_at) }}</template>
       </el-table-column>
     </el-table>
-    </div>
+    </DataPanel>
 
     <div class="pagination-bar">
       <el-pagination
@@ -231,5 +211,16 @@ onMounted(() => {
         @size-change="handlePageSizeChange"
       />
     </div>
-  </div>
+  </PageShell>
 </template>
+
+<style scoped>
+.audit-alert { margin-bottom: 16px; }
+.override-grid { display: grid; grid-template-columns: 1.4fr 0.8fr; gap: 16px; }
+.chart { height: 320px; width: 100%; }
+.filter-id { width: 140px; }
+.filter-badge { width: 160px; }
+.filter-range { width: 280px; }
+.muted { color: var(--sop-text-muted); }
+@media (max-width: 900px) { .override-grid { grid-template-columns: 1fr; } }
+</style>

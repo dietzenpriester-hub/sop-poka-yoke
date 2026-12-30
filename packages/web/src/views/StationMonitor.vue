@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { ref, onMounted } from "vue";
-import { ElMessage, ElMessageBox } from "element-plus";
+import { ElMessage } from "element-plus";
 import { stationApi, type StationItem, type StationStats } from "@/api/station";
 import { parseErrorMsg } from "@/utils/httpError";
 import { formatDateTime } from "@/utils/date";
+import PageShell from "@/components/system/PageShell.vue";
+import FilterToolbar from "@/components/system/FilterToolbar.vue";
+import ActionConfirmDialog from "@/components/system/ActionConfirmDialog.vue";
 
 const stations = ref<StationItem[]>([]);
 const loading = ref(false);
@@ -17,6 +20,9 @@ const stationStats = ref<StationStats | null>(null);
 
 const createForm = ref({ name: "", line_id: "", edge_device_id: "", rtsp_url: "", description: "" });
 const editForm = ref({ name: "", line_id: "", edge_device_id: "", rtsp_url: "", description: "" });
+const deleteOpen = ref(false);
+const deleteTarget = ref<StationItem | null>(null);
+const deleteBusy = ref(false);
 
 async function loadStations() {
   loading.value = true;
@@ -64,7 +70,20 @@ function openEdit(station: StationItem) {
 async function handleUpdate() {
   if (!editingStation.value) return;
   try {
-    await stationApi.update(editingStation.value.id, editForm.value);
+    const payload: {
+      name: string;
+      line_id: string;
+      edge_device_id: string;
+      description: string;
+      rtsp_url?: string;
+    } = {
+      name: editForm.value.name,
+      line_id: editForm.value.line_id,
+      edge_device_id: editForm.value.edge_device_id,
+      description: editForm.value.description,
+    };
+    if (editForm.value.rtsp_url.trim()) payload.rtsp_url = editForm.value.rtsp_url.trim();
+    await stationApi.update(editingStation.value.id, payload);
     ElMessage.success("工位信息已更新");
     showEditDialog.value = false;
     loadStations();
@@ -73,14 +92,25 @@ async function handleUpdate() {
   }
 }
 
-async function handleDelete(station: StationItem) {
+function askDelete(station: StationItem) {
+  deleteTarget.value = station;
+  deleteOpen.value = true;
+}
+
+async function handleDelete() {
+  const station = deleteTarget.value;
+  if (!station) return;
+  deleteBusy.value = true;
   try {
-    await ElMessageBox.confirm(`确定删除工位「${station.name}」？`, "确认删除", { type: "warning" });
     await stationApi.delete(station.id);
     ElMessage.success("工位已删除");
+    deleteOpen.value = false;
     loadStations();
   } catch (e: unknown) {
-    if (e !== "cancel") ElMessage.error(parseErrorMsg(e, "删除失败"));
+    const status = (e as { response?: { status?: number } }).response?.status;
+    ElMessage.error(status === 409 ? parseErrorMsg(e, "工位仍有关联记录，已保留原对象") : parseErrorMsg(e, "删除失败"));
+  } finally {
+    deleteBusy.value = false;
   }
 }
 
@@ -98,20 +128,13 @@ onMounted(() => loadStations());
 </script>
 
 <template>
-  <div>
-    <div class="page-header">
-      <h2>工位管理</h2>
-      <div class="page-header-actions">
-        <el-input
-          v-model="lineFilter"
-          placeholder="产线筛选"
-          clearable
-          style="width: 140px"
-          @change="loadStations"
-        />
-        <el-button type="primary" @click="showCreateDialog = true">新增工位</el-button>
-      </div>
-    </div>
+  <PageShell title="工位管理" scope-label="脱敏 RTSP 留空表示不修改">
+    <template #actions>
+      <el-button type="primary" @click="showCreateDialog = true">新增工位</el-button>
+    </template>
+    <FilterToolbar :active-count="lineFilter ? 1 : 0" @search="loadStations" @clear="lineFilter = ''; loadStations()">
+      <el-input v-model="lineFilter" placeholder="产线筛选" clearable class="line-filter" />
+    </FilterToolbar>
 
     <div class="data-table">
       <el-table :data="stations" v-loading="loading">
@@ -128,7 +151,7 @@ onMounted(() => loadStations());
         <template #default="{ row }">
           <el-button size="small" @click="viewStats(row)">统计</el-button>
           <el-button size="small" @click="openEdit(row)">编辑</el-button>
-          <el-button size="small" type="danger" @click="handleDelete(row)">删除</el-button>
+          <el-button size="small" type="danger" @click="askDelete(row)">删除</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -174,5 +197,20 @@ onMounted(() => loadStations());
         <el-descriptions-item label="报警数">{{ stationStats.alert_count }}</el-descriptions-item>
       </el-descriptions>
     </el-dialog>
-  </div>
+    <ActionConfirmDialog
+      v-model="deleteOpen"
+      title="确认删除工位"
+      :target="deleteTarget ? deleteTarget.name : ''"
+      impact="删除后该工位将从管理列表移除；若仍有关联记录，服务端会拒绝并保留原对象。"
+      confirm-label="确认删除"
+      :submitting="deleteBusy"
+      @confirm="handleDelete"
+    />
+  </PageShell>
 </template>
+
+<style scoped>
+.line-filter {
+  width: 140px;
+}
+</style>

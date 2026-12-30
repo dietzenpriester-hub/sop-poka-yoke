@@ -27,8 +27,42 @@ export interface SOPPublishPayload {
 }
 
 export const sopApi = {
-  list: () => api.get<SOPTemplate[]>("/sop/"),
-  listDrafts: () => api.get<SOPTemplate[]>("/sop/drafts"),
+  list: (params?: { skip?: number; limit?: number }) => api.get<SOPTemplate[]>("/sop/", { params }),
+  listDrafts: (params?: { skip?: number; limit?: number }) => api.get<SOPTemplate[]>("/sop/drafts", { params }),
+  async listAll(): Promise<SOPTemplate[]> {
+    const items: SOPTemplate[] = [];
+    let skip = 0;
+    const limit = 50;
+    while (skip < 1000) {
+      const { data } = await api.get<SOPTemplate[]>("/sop/", { params: { skip, limit } });
+      items.push(...data);
+      if (data.length < limit) break;
+      skip += limit;
+    }
+    return items;
+  },
+  async listAllActive(): Promise<SOPTemplate[]> {
+    const items: SOPTemplate[] = [];
+    let skip = 0;
+    const limit = 50;
+    while (skip < 1000) {
+      const { data } = await api.get<SOPTemplate[]>("/sop/", { params: { skip, limit } });
+      items.push(...data);
+      if (data.length < limit) break;
+      skip += limit;
+    }
+    return items.filter((item) => {
+      const version = String(item.version || "");
+      const name = String(item.name || "");
+      const description = String(item.description || "");
+      if (!item.is_active) return false;
+      if (version.startsWith("draft")) return false;
+      if (version.includes("workflow.v1") || name.includes("workflow.v1") || description.includes("workflow.v1")) {
+        return false;
+      }
+      return true;
+    });
+  },
   get: (id: number) => api.get<SOPTemplate>(`/sop/${id}`),
   create: (data: Partial<SOPTemplate>) => api.post<SOPTemplate>("/sop/", data),
   update: (id: number, data: Partial<SOPTemplate>) => api.put<SOPTemplate>(`/sop/${id}`, data),

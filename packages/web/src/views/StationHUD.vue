@@ -21,6 +21,8 @@ const hints = computed(() => [...new Set(status.value.operator_hints)]);
 let lastAlert = "";
 let timer: number;
 let generation = 0;
+let lastSuccessAt = 0;
+let hidden = document.hidden;
 
 function speak() {
   if (!("speechSynthesis" in window) || muted.value || !status.value.identity) return;
@@ -40,24 +42,54 @@ function speak() {
   } catch { /* 没有可用语音引擎时保留视觉提示 */ }
 }
 
+function dropToOffline() {
+  status.value = offline;
+  lastAlert = "";
+  window.speechSynthesis?.cancel();
+}
+
 async function poll(id: number) {
-  try {
-    const { data } = await workflowApi.hud(station.value);
-    if (generation !== id) return;
-    status.value = data?.release_allowed === false && data.identity?.station_code === station.value
-      && Array.isArray(data.steps) && Array.isArray(data.operator_hints) ? data : offline;
-    speak();
-  } catch {
-    if (generation === id) status.value = offline;
-  } finally {
+  if (hidden) {
+    dropToOffline();
     if (generation === id) timer = window.setTimeout(() => poll(id), 1000);
+    return;
+  }
+  try {
+    const hang = new Promise<never>((_, reject) => {
+      window.setTimeout(() => reject(new Error("hud-timeout")), 5000);
+    });
+    const { data } = await Promise.race([workflowApi.hud(station.value), hang]);
+    if (generation !== id) return;
+    const valid = data?.release_allowed === false && data.identity?.station_code === station.value
+      && Array.isArray(data.steps) && Array.isArray(data.operator_hints);
+    if (!valid) {
+      dropToOffline();
+    } else {
+      status.value = data;
+      lastSuccessAt = Date.now();
+      speak();
+    }
+  } catch {
+    if (generation === id) dropToOffline();
+  } finally {
+    if (generation === id) {
+      if (lastSuccessAt && Date.now() - lastSuccessAt > 5000) dropToOffline();
+      timer = window.setTimeout(() => poll(id), 1000);
+    }
   }
 }
 watch(station, () => {
   clearTimeout(timer);
-  status.value = offline;
+  dropToOffline();
+  lastSuccessAt = 0;
   void poll(++generation);
 }, { immediate: true });
+
+function onVisibility() {
+  hidden = document.hidden;
+  if (hidden) dropToOffline();
+}
+document.addEventListener("visibilitychange", onVisibility);
 watch(muted, value => {
   if (value) window.speechSynthesis?.cancel();
   else speak();
@@ -65,6 +97,7 @@ watch(muted, value => {
 onUnmounted(() => {
   generation++;
   clearTimeout(timer);
+  document.removeEventListener("visibilitychange", onVisibility);
   window.speechSynthesis?.cancel();
 });
 </script>

@@ -5,8 +5,11 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { learningApi, type LearningTask, type LearningStep } from "@/api/learning";
 import { parseErrorMsg } from "@/utils/httpError";
 import { formatDateTime } from "@/utils/date";
-import LearningGuideFields from "./LearningGuideFields.vue";
 import EyewearTrial from "./EyewearTrial.vue";
+import PageShell from "@/components/system/PageShell.vue";
+import LearningPhaseStepper from "@/components/learning/LearningPhaseStepper.vue";
+import LearningUploadPanel from "@/components/learning/LearningUploadPanel.vue";
+import LearningReviewWorkspace from "@/components/learning/LearningReviewWorkspace.vue";
 import { getJwtRole } from "@/utils/jwt";
 import { useAuthStore } from "@/stores/auth";
 
@@ -58,12 +61,6 @@ function statusTagType(status: string): "info" | "success" | "warning" | "danger
   return "info";
 }
 
-interface QualityIssue {
-  code: string;
-  message: string;
-  severity: string;
-}
-
 type ReviewStatus = LearningStep["review_status"];
 type EvidenceStatus = LearningStep["evidence_status"];
 
@@ -73,30 +70,8 @@ function qualityReport(task: LearningTask | null): Record<string, unknown> | nul
   return quality as Record<string, unknown>;
 }
 
-function qualityIssues(task: LearningTask | null): QualityIssue[] {
-  const issues = qualityReport(task)?.issues;
-  if (!Array.isArray(issues)) return [];
-  return issues.map((item) => {
-    const issue = item as Record<string, unknown>;
-    return {
-      code: String(issue.code || ""),
-      message: String(issue.message || ""),
-      severity: String(issue.severity || "warning"),
-    };
-  });
-}
 
-function qualityAlertType(task: LearningTask | null): "success" | "warning" {
-  return qualityReport(task)?.passed === true ? "success" : "warning";
-}
 
-function qualityAlertTitle(task: LearningTask | null): string {
-  const report = qualityReport(task);
-  if (!report) return "";
-  const score = typeof report.score === "number" ? `，评分 ${Math.round(report.score * 100)}%` : "";
-  if (report.passed === true && report.manual_reviewed === true) return `人工复核通过${score}`;
-  return report.passed === true ? `质量评估通过${score}` : `学习结果需要人工复核${score}`;
-}
 
 function inferEvidenceStatus(raw: Record<string, unknown>): EvidenceStatus {
   if (raw.grounding_supported === false || raw.name === "无法确认动作") return "missing";
@@ -106,45 +81,10 @@ function inferEvidenceStatus(raw: Record<string, unknown>): EvidenceStatus {
   return "supported";
 }
 
-function reviewStatusLabel(status: ReviewStatus): string {
-  const map: Record<ReviewStatus, string> = {
-    pending: "待确认",
-    confirmed: "已确认",
-    ignored: "已忽略",
-    needs_rework: "需重分析",
-  };
-  return map[status] || status;
-}
 
-function reviewStatusTagType(status: ReviewStatus): "info" | "success" | "warning" | "danger" {
-  if (status === "confirmed") return "success";
-  if (status === "ignored") return "info";
-  if (status === "needs_rework") return "danger";
-  return "warning";
-}
 
-function evidenceStatusLabel(status: EvidenceStatus): string {
-  const map: Record<string, string> = {
-    supported: "证据充分",
-    weak: "证据偏弱",
-    missing: "证据不足",
-    "": "未评估",
-  };
-  return map[status] || status;
-}
 
-function evidenceStatusTagType(status: EvidenceStatus): "info" | "success" | "warning" | "danger" {
-  if (status === "supported") return "success";
-  if (status === "missing") return "danger";
-  if (status === "weak") return "warning";
-  return "info";
-}
 
-function groundingConfidenceText(step: LearningStep): string {
-  if (step.evidence_status === "missing") return "";
-  if (typeof step.grounding_confidence !== "number") return "";
-  return `${Math.round(step.grounding_confidence * 100)}%`;
-}
 
 function reviewProgressText(steps: LearningStep[] | undefined): string {
   const list = steps || [];
@@ -195,12 +135,6 @@ function normalizeStep(raw: Record<string, unknown>, index: number): LearningSte
   };
 }
 
-function formatTimeSec(sec: number): string {
-  if (!sec) return "0:00";
-  const m = Math.floor(sec / 60);
-  const s = Math.floor(sec % 60);
-  return `${m}:${s.toString().padStart(2, "0")}`;
-}
 
 const listLoading = ref(false);
 const tasks = ref<LearningTask[]>([]);
@@ -211,8 +145,7 @@ const processName = ref("");
 const uploadLoading = ref(false);
 const uploadPercent = ref(0);
 const uploadError = ref("");
-const guideFields = ref<InstanceType<typeof LearningGuideFields>>();
-const fileInputRef = ref<HTMLInputElement>();
+const uploadPanel = ref<InstanceType<typeof LearningUploadPanel>>();
 const selectedFile = ref<File | null>(null);
 const needsEncoding = computed(() => {
   const file = selectedFile.value;
@@ -377,7 +310,7 @@ async function submitUpload() {
     return;
   }
   const formData = new FormData();
-  uploadError.value = guideFields.value?.appendTo(formData) ?? "";
+  uploadError.value = uploadPanel.value?.appendTo(formData) ?? "";
   if (uploadError.value) return;
   uploadLoading.value = true;
   uploadPercent.value = 0;
@@ -388,7 +321,7 @@ async function submitUpload() {
     });
     ElMessage.success("视频已上传，分析任务已排队");
     selectedFile.value = null;
-    if (fileInputRef.value) fileInputRef.value.value = "";
+    uploadPanel.value?.resetFileInput();
     await loadTasks();
   } catch (e) {
     uploadError.value = uploadFailure(e);
@@ -434,6 +367,15 @@ const weakEvidenceCount = computed(() =>
 const allActiveStepsConfirmed = computed(() =>
   activeSteps.value.length > 0 && confirmedStepCount.value === activeSteps.value.length
 );
+
+const reviewStage = computed(() => {
+  const task = currentTask.value;
+  if (!task) return 1;
+  if (isAnalysisRunning(task.status) || task.status === "queued") return 2;
+  if (task.status === "needs_review" || (task.status === "completed" && !allActiveStepsConfirmed.value)) return 3;
+  if (task.status === "completed" || task.status === "confirmed") return 4;
+  return 1;
+});
 
 const canConfirmSteps = computed(() => {
   const t = currentTask.value;
@@ -515,20 +457,11 @@ async function retryAnalysis() {
   }
 }
 
-function analysisDetailEntries(task: LearningTask): { key: string; value: string }[] {
-  const d = task.analysis_detail || {};
-  return Object.entries(d).filter(([key]) => !["guide", "quality"].includes(key)).map(([k, v]) => ({
-    key: k,
-    value: typeof v === "object" ? JSON.stringify(v) : String(v),
-  }));
-}
 </script>
 
 <template>
-  <div class="sop-learning-page">
-    <div class="page-header">
-      <h2>工位验证与标准学习</h2>
-    </div>
+  <PageShell title="工位验证与标准学习" scope-label="准备资料 → 五阶段分析进度 → 人工复核 → 生成草稿">
+    <LearningPhaseStepper :stage="reviewStage" :phase-hint="currentTask ? phaseProgress(currentTask.status) : ''" />
     <el-tabs v-if="isAdmin" v-model="section" class="learning-sections">
       <el-tab-pane label="工位验证" name="trial" />
       <el-tab-pane label="AI 辅助草稿" name="draft" />
@@ -587,45 +520,18 @@ function analysisDetailEntries(task: LearningTask): { key: string; value: string
       </el-table>
     </el-card>
 
-    <el-card class="section-card" shadow="never">
-      <template #header>新建学习任务</template>
-      <el-form label-width="100px" class="upload-form" :disabled="uploadLoading" @submit.prevent>
-        <el-form-item label="产品型号">
-          <el-input v-model="productModel" placeholder="如 PCB-A100" clearable />
-        </el-form-item>
-        <el-form-item label="工序名称">
-          <el-input v-model="processName" placeholder="如 螺丝装配" clearable />
-        </el-form-item>
-        <LearningGuideFields ref="guideFields" :disabled="uploadLoading" />
-        <el-form-item label="标准视频">
-          <div class="video-picker">
-            <input
-              ref="fileInputRef"
-              type="file"
-              accept="video/*"
-              :disabled="uploadLoading"
-              style="display: none"
-              @change="onFileSelected"
-            />
-            <el-button type="primary" @click="fileInputRef?.click()">
-              选择视频文件
-            </el-button>
-            <span v-if="selectedFile" class="video-name">
-              {{ selectedFile.name }}（{{ (selectedFile.size / 1024 ** 2).toFixed(1) }} MB）
-            </span>
-            <div class="el-upload__tip">单个视频最大 5 GB。MOV 或超过 100 MB 的视频将自动转码。</div>
-            <div v-if="uploadLoading" role="status">
-              <el-progress v-if="uploadPercent < 100" :percentage="uploadPercent" />
-              <span v-else>{{ needsEncoding ? "传输完成，正在转码并创建任务，请勿关闭页面" : "传输完成，正在保存并创建任务" }}</span>
-            </div>
-            <div v-if="uploadError" role="alert" class="upload-error">{{ uploadError }}</div>
-          </div>
-        </el-form-item>
-        <el-form-item>
-          <el-button type="success" :loading="uploadLoading" @click="submitUpload">上传并开始分析</el-button>
-        </el-form-item>
-      </el-form>
-    </el-card>
+    <LearningUploadPanel
+      ref="uploadPanel"
+      v-model:product-model="productModel"
+      v-model:process-name="processName"
+      :upload-loading="uploadLoading"
+      :upload-percent="uploadPercent"
+      :upload-error="uploadError"
+      :selected-file="selectedFile"
+      :needs-encoding="Boolean(needsEncoding)"
+      @file-selected="onFileSelected"
+      @submit="submitUpload"
+    />
 
     <el-dialog
       v-model="detailVisible"
@@ -636,231 +542,53 @@ function analysisDetailEntries(task: LearningTask): { key: string; value: string
       @closed="closeDetail"
     >
       <div v-loading="detailLoading">
-        <template v-if="currentTask">
-          <el-descriptions :column="2" border class="task-desc">
-            <el-descriptions-item label="产品型号">{{ currentTask.product_model }}</el-descriptions-item>
-            <el-descriptions-item label="工序名称">{{ currentTask.process_name }}</el-descriptions-item>
-            <el-descriptions-item label="状态">
-              <el-tag :type="statusTagType(currentTask.status)" size="small">
-                {{ statusLabel(currentTask.status) }}
-              </el-tag>
-            </el-descriptions-item>
-            <el-descriptions-item label="进度">
-              <el-progress
-                :percentage="Math.round((currentTask.progress ?? 0) * 100)"
-                :status="currentTask.status === 'failed' ? 'exception' : undefined"
-              />
-            </el-descriptions-item>
-            <el-descriptions-item label="视频路径" :span="2">
-              <span class="mono small-path">{{ currentTask.video_path || "—" }}</span>
-            </el-descriptions-item>
-            <el-descriptions-item v-if="currentTask.error_message" label="错误信息" :span="2">
-              <el-alert type="error" :closable="false" show-icon>{{ currentTask.error_message }}</el-alert>
-            </el-descriptions-item>
-            <el-descriptions-item v-if="Object.keys(guideInfo).length" label="工艺引导" :span="2">
-              <div>{{ [guideInfo.product_type, guideInfo.material, guideInfo.quantity ? `每件 ${guideInfo.quantity}` : "", guideInfo.focus].filter(Boolean).join(" · ") }}</div>
-              <div v-if="guideInfo.required_actions?.length">必做顺序：{{ guideInfo.required_actions.join(" → ") }}</div>
-              <div v-if="guideInfo.tray_roi">托盘区域（%）：{{ guideInfo.tray_roi.join("，") }} · 装盘动作须与周期末 5 秒重叠</div>
-              <div v-if="guideInfo.cycle_cuts?.length">手动分界（秒）：{{ guideInfo.cycle_cuts.join("，") }}</div>
-              <div v-if="guideInfo.scan_required">要求扫码，设备成功回执另行核对</div>
-              <img v-if="guideInfo.standard_image" :src="'data:image/jpeg;base64,' + guideInfo.standard_image" width="120" alt="成品参考图，不作为判定证据" />
-            </el-descriptions-item>
-            <el-descriptions-item v-if="qualityReport(currentTask)" label="质量评估" :span="2">
-              <el-alert
-                :type="qualityAlertType(currentTask)"
-                :title="qualityAlertTitle(currentTask)"
-                :closable="false"
-                show-icon
-                class="quality-alert"
-              >
-                <ul v-if="qualityIssues(currentTask).length" class="quality-issues">
-                  <li v-for="issue in qualityIssues(currentTask)" :key="issue.code + issue.message">
-                    {{ issue.message }}
-                  </li>
-                </ul>
-              </el-alert>
-            </el-descriptions-item>
-            <el-descriptions-item label="复核进度">
-              {{ confirmedStepCount }} / {{ activeSteps.length }}
-            </el-descriptions-item>
-            <el-descriptions-item label="弱证据步骤">
-              {{ weakEvidenceCount }}
-            </el-descriptions-item>
-            <el-descriptions-item label="模板 ID">
-              {{ currentTask.template_id ?? "—" }}
-            </el-descriptions-item>
-            <el-descriptions-item label="完成时间">
-              {{ formatDateTime(currentTask.completed_at) }}
-            </el-descriptions-item>
-          </el-descriptions>
-
-          <section v-if="cycles.length > 1" class="cycle-review">
-            <h4>逐件核对 · {{ cycles.length }} 个候选周期</h4>
-            <div v-for="c in cycles" :key="c.cycle_no" class="cycle-row">
-              <strong>第 {{ c.cycle_no }} 件 · {{ c.start }}～{{ c.end }} 秒</strong>
-              <div>{{ c.actions.join(" → ") || "暂无证据充分的动作" }}</div>
-              <div v-if="c.missing.length" class="upload-error">缺失或顺序不符：{{ c.missing.join("、") }}</div>
-            </div>
-            <el-checkbox v-model="boundariesConfirmed" :disabled="!canEditSteps">已核对周期分界，确认没有跨件</el-checkbox>
-            <div>保存后重新比对。各件一致时，仅以第一件生成一套未启用草稿。</div>
-          </section>
-
-          <el-collapse class="detail-collapse">
-            <el-collapse-item title="分析详情" name="analysis">
-              <el-descriptions v-if="analysisDetailEntries(currentTask).length" :column="1" border size="small">
-                <el-descriptions-item
-                  v-for="item in analysisDetailEntries(currentTask)"
-                  :key="item.key"
-                  :label="item.key"
-                >
-                  {{ item.value }}
-                </el-descriptions-item>
-              </el-descriptions>
-              <el-empty v-else description="暂无分析详情" />
-            </el-collapse-item>
-          </el-collapse>
-
-          <h4 class="steps-heading">识别步骤（{{ editingSteps.length }} 步）</h4>
-          <el-alert
-            v-if="canEditSteps && !allActiveStepsConfirmed"
-            type="warning"
-            :closable="false"
-            show-icon
-            class="review-alert"
-            title="候选步骤需逐步复核后才能生成模板"
-          />
-          <el-timeline v-if="editingSteps.length">
-            <el-timeline-item v-for="(step, idx) in editingSteps" :key="idx" :timestamp="cycles.length > 1 ? `第 ${step.cycle_no} 件 · #${idx + 1}` : `#${idx + 1}`" placement="top">
-              <el-card shadow="hover" class="step-card">
-                <div class="step-card-body">
-                  <div v-if="step.reference_frame_b64" class="step-ref-frame">
-                    <img :src="'data:image/jpeg;base64,' + step.reference_frame_b64" alt="参考帧" />
-                    <span class="ref-frame-time">{{ formatTimeSec(step.reference_frame_timestamp) }}</span>
-                  </div>
-                  <div class="step-form-area">
-                    <div v-if="step.start_sec || step.end_sec" class="step-time-badge">
-                      {{ formatTimeSec(step.start_sec) }} ~ {{ formatTimeSec(step.end_sec) }}
-                    </div>
-                    <div class="step-review-row">
-                      <el-tag :type="evidenceStatusTagType(step.evidence_status)" size="small">
-                        {{ evidenceStatusLabel(step.evidence_status) }}
-                      </el-tag>
-                      <el-tag :type="reviewStatusTagType(step.review_status)" size="small">
-                        {{ reviewStatusLabel(step.review_status) }}
-                      </el-tag>
-                      <span v-if="groundingConfidenceText(step)" class="confidence-text">
-                        视觉证据 {{ groundingConfidenceText(step) }}
-                      </span>
-                    </div>
-                    <el-alert
-                      v-if="step.grounding_issue"
-                      type="warning"
-                      :closable="false"
-                      class="step-grounding-alert"
-                      :title="step.grounding_issue"
-                    />
-                    <el-form label-width="120px" size="small" :disabled="!canEditSteps">
-                      <el-form-item label="复核结论">
-                        <el-radio-group v-model="step.review_status">
-                          <el-radio-button label="pending">待确认</el-radio-button>
-                          <el-radio-button label="confirmed" :disabled="step.evidence_status !== 'supported' || step.segment_ids.length > 2">已确认</el-radio-button>
-                          <el-radio-button label="needs_rework">需重分析</el-radio-button>
-                          <el-radio-button label="ignored">忽略</el-radio-button>
-                        </el-radio-group>
-                      </el-form-item>
-                      <el-form-item label="名称">
-                        <el-input v-model="step.name" />
-                      </el-form-item>
-                      <el-form-item label="描述">
-                        <el-input v-model="step.description" type="textarea" :rows="2" />
-                      </el-form-item>
-                      <el-form-item label="动作类型">
-                        <el-select v-model="step.action_type" placeholder="选择类型" style="width: 100%">
-                          <el-option label="装配 (assemble)" value="assemble" />
-                          <el-option label="检查 (inspect)" value="inspect" />
-                          <el-option label="取料 (pick)" value="pick" />
-                          <el-option label="放置 (place)" value="place" />
-                          <el-option label="拧螺丝 (screw)" value="screw" />
-                          <el-option label="其他 (other)" value="other" />
-                        </el-select>
-                      </el-form-item>
-                      <el-form-item label="超时 (秒)">
-                        <el-input-number v-model="step.timeout_seconds" :min="0" :max="600" />
-                        <span>0 表示未设置节拍限制</span>
-                      </el-form-item>
-                      <el-form-item label="必选对象">
-                        <el-select
-                          v-model="step.required_objects"
-                          multiple
-                          filterable
-                          allow-create
-                          default-first-option
-                          placeholder="输入后回车添加"
-                          style="width: 100%"
-                        />
-                      </el-form-item>
-                      <el-form-item label="可选步骤">
-                        <el-switch v-model="step.is_optional" />
-                      </el-form-item>
-                      <el-form-item label="OK 判定">
-                        <el-input v-model="step.ok_criteria" :disabled="step.evidence_status === 'missing'" type="textarea" :rows="2" placeholder="合格判定标准（如：螺丝完全拧入，与表面齐平）" />
-                      </el-form-item>
-                      <el-form-item label="NG 判定">
-                        <el-input v-model="step.ng_criteria" :disabled="step.evidence_status === 'missing'" type="textarea" :rows="2" placeholder="不合格判定标准（如：螺丝凸出、歪斜或未拧紧）" />
-                      </el-form-item>
-                      <el-form-item label="复核备注">
-                        <el-input v-model="step.confirmation_note" type="textarea" :rows="2" />
-                      </el-form-item>
-                    </el-form>
-                  </div>
-                </div>
-              </el-card>
-            </el-timeline-item>
-          </el-timeline>
-          <el-empty v-else description="暂无步骤（分析完成后将显示）" />
-
-          <div class="detail-actions">
-            <el-button
-              type="primary"
-              :loading="stepsSaving"
-              :disabled="!canEditSteps || !editingSteps.length"
-              @click="saveSteps"
-            >
-              保存复核结果
-            </el-button>
-            <el-button
-              type="success"
-              :loading="confirmLoading"
-              :disabled="!canConfirmSteps"
-              @click="confirmGenerate"
-            >
-              确认并生成模板
-            </el-button>
-            <span v-if="canEditSteps && !allActiveStepsConfirmed" class="confirm-disabled-tip">
-              {{ activeSteps.length - confirmedStepCount }} 个有效步骤待确认
-            </span>
-            <span v-else-if="canEditSteps && savedReview !== reviewSignature" class="confirm-disabled-tip">请先保存复核结果</span>
-            <el-button
-              v-if="canRetryAnalysis"
-              type="warning"
-              :loading="retryLoading"
-              @click="retryAnalysis"
-            >
-              {{ currentTask.status === "completed" ? "重新分析" : "重试分析" }}
-            </el-button>
-          </div>
-        </template>
+        <LearningReviewWorkspace
+          :current-task="currentTask"
+          :editing-steps="editingSteps"
+          :cycles="cycles"
+          :boundaries-confirmed="boundariesConfirmed"
+          :can-edit-steps="canEditSteps"
+          :can-confirm-steps="canConfirmSteps"
+          :can-retry-analysis="canRetryAnalysis"
+          :all-active-steps-confirmed="allActiveStepsConfirmed"
+          :confirmed-step-count="confirmedStepCount"
+          :active-step-count="activeSteps.length"
+          :weak-evidence-count="weakEvidenceCount"
+          :saved-review="savedReview"
+          :review-signature="reviewSignature"
+          :steps-saving="stepsSaving"
+          :confirm-loading="confirmLoading"
+          :retry-loading="retryLoading"
+          :guide-info="guideInfo"
+          @update:boundaries-confirmed="boundariesConfirmed = $event"
+          @save="saveSteps"
+          @confirm="confirmGenerate"
+          @retry="retryAnalysis"
+        />
       </div>
     </el-dialog>
     </section>
-  </div>
+  </PageShell>
 </template>
 
 <style scoped>
-.sop-learning-page {
-  max-width: 1200px;
-  margin: 0 auto;
-  padding: 16px;
+.review-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0;
+  margin: 0 0 16px;
+  list-style: none;
+}
+.review-steps li {
+  padding: 6px 10px;
+  border: 1px solid var(--sop-border);
+  border-radius: var(--sop-radius-ctrl);
+  background: var(--sop-bg-panel);
+}
+.review-steps li.is-active {
+  border-color: var(--sop-primary);
+  background: var(--sop-primary-soft);
 }
 
 .page-title {

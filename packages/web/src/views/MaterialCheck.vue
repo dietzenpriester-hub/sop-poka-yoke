@@ -4,6 +4,10 @@ import { ElMessage } from "element-plus";
 import { materialCheckApi, type MaterialCheckItem, type MaterialCheckStats } from "@/api/materialCheck";
 import { parseErrorMsg } from "@/utils/httpError";
 import { formatDateTime } from "@/utils/date";
+import PageShell from "@/components/system/PageShell.vue";
+import MetricStrip from "@/components/system/MetricStrip.vue";
+import FilterToolbar from "@/components/system/FilterToolbar.vue";
+import DataPanel from "@/components/system/DataPanel.vue";
 
 const rows = ref<MaterialCheckItem[]>([]);
 const total = ref(0);
@@ -37,9 +41,10 @@ function resultTagType(r: string): "success" | "warning" | "danger" | "info" {
   }
 }
 
-function confidencePercent(c: number): string {
+function confidencePercent(c: number | null | undefined): string {
+  if (c == null || !Number.isFinite(c)) return "未获取";
   const p = c <= 1 ? c * 100 : c;
-  return `${Number.isFinite(p) ? p.toFixed(1) : "0"}%`;
+  return `${p.toFixed(1)}%`;
 }
 
 async function loadList() {
@@ -94,79 +99,37 @@ onMounted(() => {
 </script>
 
 <template>
-  <div>
-    <div class="page-header">
-      <h2>物料校验记录</h2>
-      <div class="page-header-actions">
-        <el-button type="primary" @click="loadList(); loadStats()" :loading="loading">刷新</el-button>
-      </div>
-    </div>
+  <PageShell title="物料校验记录" scope-label="应装 BOM 与实测识别对照">
+    <template #actions>
+      <el-button type="primary" @click="loadList(); loadStats()" :loading="loading">刷新</el-button>
+    </template>
+    <p v-if="filters.result || filters.bom_item">顶部统计仅按工单聚合，结果或 BOM 筛选不会改变统计口径。</p>
+    <MetricStrip
+      :items="[
+        { key: 'total', label: '检验总数', value: String(stats.total) },
+        { key: 'ok', label: 'OK 数', value: String(stats.ok_count), tone: 'ok' },
+        { key: 'ng', label: 'NG 数', value: String(stats.ng_count), tone: 'ng' },
+        { key: 'warn', label: 'WARN 数', value: String(stats.warn_count), tone: 'review' },
+        { key: 'rate', label: '通过率', value: stats.total ? `${stats.pass_rate}%` : '暂无样本' },
+      ]"
+    />
 
-    <el-row :gutter="16" style="margin-top: 16px">
-      <el-col :xs="12" :sm="8" :md="5">
-        <el-card shadow="hover" class="stat-card">
-          <template #header>检验总数</template>
-          <div class="stat-value" :style="{ color: '#409eff' }">{{ stats.total }}</div>
-        </el-card>
-      </el-col>
-      <el-col :xs="12" :sm="8" :md="5">
-        <el-card shadow="hover" class="stat-card">
-          <template #header>OK 数</template>
-          <div class="stat-value" :style="{ color: '#67c23a' }">{{ stats.ok_count }}</div>
-        </el-card>
-      </el-col>
-      <el-col :xs="12" :sm="8" :md="5">
-        <el-card shadow="hover" class="stat-card">
-          <template #header>NG 数</template>
-          <div class="stat-value" :style="{ color: '#f56c6c' }">{{ stats.ng_count }}</div>
-        </el-card>
-      </el-col>
-      <el-col :xs="12" :sm="8" :md="5">
-        <el-card shadow="hover" class="stat-card">
-          <template #header>WARN 数</template>
-          <div class="stat-value" :style="{ color: '#e6a23c' }">{{ stats.warn_count }}</div>
-        </el-card>
-      </el-col>
-      <el-col :xs="12" :sm="8" :md="4">
-        <el-card shadow="hover" class="stat-card">
-          <template #header>通过率</template>
-          <div class="stat-value" :style="{ color: '#409eff' }">{{ stats.pass_rate }}%</div>
-        </el-card>
-      </el-col>
-    </el-row>
+    <FilterToolbar
+      :active-count="[filters.workorder_id, filters.result, filters.bom_item].filter(Boolean).length"
+      @search="page = 1; loadList(); loadStats()"
+      @clear="handleReset"
+    >
+      <el-input-number v-model="filters.workorder_id" :min="1" :step="1" controls-position="right" placeholder="工单 ID" clearable class="filter-id" />
+      <el-select v-model="filters.result" clearable placeholder="结果" class="filter-result">
+        <el-option label="OK" value="OK" />
+        <el-option label="NG" value="NG" />
+        <el-option label="WARN" value="WARN" />
+      </el-select>
+      <el-input v-model="filters.bom_item" clearable placeholder="BOM 物料" class="filter-bom" />
+    </FilterToolbar>
 
-    <el-card class="filter-card">
-      <el-form inline>
-        <el-form-item label="工单 ID">
-          <el-input-number
-            v-model="filters.workorder_id"
-            :min="1"
-            :step="1"
-            controls-position="right"
-            placeholder="全部"
-            clearable
-            style="width: 140px"
-          />
-        </el-form-item>
-        <el-form-item label="结果">
-          <el-select v-model="filters.result" clearable placeholder="全部" style="width: 120px">
-            <el-option label="OK" value="OK" />
-            <el-option label="NG" value="NG" />
-            <el-option label="WARN" value="WARN" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="BOM 物料">
-          <el-input v-model="filters.bom_item" clearable placeholder="模糊匹配" style="width: 180px" />
-        </el-form-item>
-        <el-form-item>
-          <el-button type="primary" @click="page = 1; loadList(); loadStats()">查询</el-button>
-          <el-button @click="handleReset">重置</el-button>
-        </el-form-item>
-      </el-form>
-    </el-card>
-
-    <div class="data-table">
-      <el-table :data="rows" v-loading="loading" style="margin-top: 16px">
+    <DataPanel title="物料校验明细" :loading="loading" :empty="!loading && rows.length === 0">
+      <el-table :data="rows">
       <el-table-column prop="id" label="ID" width="70" />
       <el-table-column prop="workorder_id" label="工单 ID" width="90" />
       <el-table-column prop="bom_item" label="BOM 物料" min-width="120" show-overflow-tooltip />
@@ -183,13 +146,13 @@ onMounted(() => {
         <template #default="{ row }">
           <el-image
             v-if="row.snapshot_url"
-            style="width: 56px; height: 56px"
+            class="thumb"
             :src="row.snapshot_url"
             :preview-src-list="[row.snapshot_url]"
             fit="cover"
             preview-teleported
           />
-          <span v-else style="color: #ccc">—</span>
+          <span v-else class="muted">—</span>
         </template>
       </el-table-column>
       <el-table-column prop="detail" label="详情" min-width="120">
@@ -197,14 +160,14 @@ onMounted(() => {
           <el-tooltip v-if="row.detail" :content="row.detail" placement="top" :show-after="300">
             <span class="detail-ellipsis">{{ row.detail }}</span>
           </el-tooltip>
-          <span v-else style="color: #ccc">—</span>
+          <span v-else class="muted">—</span>
         </template>
       </el-table-column>
       <el-table-column prop="checked_at" label="检验时间" width="170">
         <template #default="{ row }">{{ formatDateTime(row.checked_at) }}</template>
       </el-table-column>
     </el-table>
-    </div>
+    </DataPanel>
 
     <div class="pagination-bar">
       <el-pagination
@@ -218,7 +181,7 @@ onMounted(() => {
         @size-change="handlePageSizeChange"
       />
     </div>
-  </div>
+  </PageShell>
 </template>
 
 <style scoped>
@@ -230,4 +193,10 @@ onMounted(() => {
   white-space: nowrap;
   vertical-align: bottom;
 }
+
+.filter-id { width: 140px; }
+.filter-result { width: 120px; }
+.filter-bom { width: 180px; }
+.thumb { width: 56px; height: 56px; }
+.muted { color: var(--sop-text-muted); }
 </style>

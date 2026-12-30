@@ -1,21 +1,21 @@
 <script setup lang="ts">
+import { useRouter } from "vue-router";
+
+const router = useRouter();
+
 function handleRetry() {
-  window.location.reload();
+  void router.replace("/");
 }
 </script>
 
 <template>
   <div class="error-page">
     <div class="error-content">
-      <div class="error-icon">⚠️</div>
-      <h2 class="error-title">服务连接异常</h2>
-      <p class="error-desc">
-        无法连接到服务器，请检查网络连接或联系系统管理员。
-      </p>
+      <h1 class="error-title">服务连接异常</h1>
+      <p class="error-desc">无法连接到服务器。重新连接只会回到只读首页，不会重放任何写请求。</p>
       <div class="error-actions">
-        <el-button type="primary" size="large" @click="handleRetry">
-          重新连接
-        </el-button>
+        <el-button type="primary" size="large" @click="handleRetry">重新连接</el-button>
+        <el-button size="large" @click="router.replace('/login')">返回登录</el-button>
       </div>
     </div>
   </div>
@@ -30,22 +30,17 @@ function handleRetry() {
   text-align: center;
 }
 
-.error-icon {
-  font-size: 80px;
-  margin-bottom: 16px;
-}
-
 .error-title {
   font-size: 24px;
-  color: #303133;
+  color: var(--sop-text-primary);
   margin: 0 0 12px;
 }
 
 .error-desc {
   font-size: 15px;
-  color: #909399;
+  color: var(--sop-text-secondary);
   margin: 0 0 32px;
-  max-width: 400px;
+  max-width: 420px;
 }
 
 .error-actions {

@@ -1,94 +1,88 @@
 <script setup lang="ts">
-import { ref, onMounted, computed } from "vue";
-import { ElMessage, ElMessageBox } from "element-plus";
-import { workorderApi, type WorkOrderItem, type StepRecordItem } from "@/api/workorder";
+import { computed, onMounted, ref } from "vue";
+import { useRouter } from "vue-router";
+import { ElMessage } from "element-plus";
+import PageShell from "@/components/system/PageShell.vue";
+import FilterToolbar from "@/components/system/FilterToolbar.vue";
+import MasterDetailLayout from "@/components/system/MasterDetailLayout.vue";
+import StatusPill from "@/components/system/StatusPill.vue";
+import ActionConfirmDialog from "@/components/system/ActionConfirmDialog.vue";
+import { workorderApi, type StepRecordItem, type WorkOrderItem } from "@/api/workorder";
 import { stationApi, type StationItem } from "@/api/station";
 import { sopApi, type SOPTemplate } from "@/api/sop";
 import { parseErrorMsg } from "@/utils/httpError";
 import { formatDateTime } from "@/utils/date";
 import { downloadExcel } from "@/utils/export";
 import { useAuthStore } from "@/stores/auth";
-import { getJwtRole } from "@/utils/jwt";
+import { clearReturnContext, readReturnContext, saveReturnContext } from "@/utils/returnContext";
+import { isValidWorkorderSn, WORKORDER_SN_ERROR } from "@/utils/workorderSn";
 
+const router = useRouter();
 const auth = useAuthStore();
-const isAdmin = computed(() => auth.token ? getJwtRole(auth.token) === "admin" : false);
 const statusLabels: Record<string, string> = {
-  running: "进行中", awaiting_review: "待检验/复核", done: "检验合格", aborted: "已异常终止",
+  running: "进行中",
+  awaiting_review: "待检验/复核",
+  done: "检验合格",
+  aborted: "已异常终止",
 };
 
 const workorders = ref<WorkOrderItem[]>([]);
 const totalWorkorders = ref(0);
 const loading = ref(false);
+const listError = ref("");
+const lastSuccessAt = ref("");
 const stations = ref<StationItem[]>([]);
 const templates = ref<SOPTemplate[]>([]);
-
-const filters = ref({
-  sn: "",
-  status: "",
-  dateRange: null as [string, string] | null,
-});
-
+const filters = ref({ sn: "", status: "", dateRange: null as [string, string] | null });
 const pagination = ref({ skip: 0, limit: 50 });
-
-let detailReqId = 0;
-const showCreateDialog = ref(false);
-const createForm = ref({
-  sn: "",
-  station_id: undefined as number | undefined,
-  sop_template_id: undefined as number | undefined,
-});
-
-const showDetailDialog = ref(false);
-const detailLoading = ref(false);
+const selectedId = ref<number | null>(null);
 const detailWorkorder = ref<WorkOrderItem | null>(null);
 const detailSteps = ref<StepRecordItem[]>([]);
+const detailLoading = ref(false);
+const detailTab = ref("steps");
+const leftNotice = ref("");
+const showCreate = ref(false);
+const createStep = ref<1 | 2>(1);
+const createForm = ref({ sn: "", station_id: undefined as number | undefined, sop_template_id: undefined as number | undefined });
+const snError = ref("");
+const confirmOpen = ref(false);
+const confirmKind = ref<"complete" | "abort" | "delete" | "create">("complete");
+const confirmTarget = ref<WorkOrderItem | null>(null);
+const confirmBusy = ref(false);
+const confirmSent = ref(false);
+const releaseReasons = ref<string[]>([]);
+let detailSeq = 0;
+let listSeq = 0;
 
-const stationNameById = computed(() => {
-  const m = new Map<number, string>();
-  for (const s of stations.value) m.set(s.id, s.name);
-  return m;
+const activeFilterCount = computed(() => {
+  let n = 0;
+  if (filters.value.sn) n += 1;
+  if (filters.value.status) n += 1;
+  if (filters.value.dateRange) n += 1;
+  return n;
 });
 
-function statusTagType(
-  status: string
-): "success" | "warning" | "info" | "danger" | "primary" {
-  switch (status) {
-    case "running":
-      return "primary";
-    case "done":
-      return "success";
-    case "awaiting_review":
-      return "warning";
-    case "aborted":
-      return "danger";
-    default:
-      return "info";
-  }
-}
-
-function resultTagType(
-  result: string
-): "success" | "warning" | "info" | "danger" | "primary" {
-  const r = result?.toUpperCase() || "";
-  if (r === "OK") return "success";
-  if (r === "NG") return "danger";
-  if (r === "SKIP") return "info";
-  if (r === "OVERRIDE") return "warning";
-  return "info";
+function statusKind(status: string): "ok" | "review" | "ng" | "neutral" {
+  if (status === "done") return "ok";
+  if (status === "awaiting_review" || status === "running") return "review";
+  if (status === "aborted") return "ng";
+  return "neutral";
 }
 
 async function loadStationsAndTemplates() {
   try {
-    const [stRes, tplRes] = await Promise.all([stationApi.list(), sopApi.list()]);
+    const [stRes, tpls] = await Promise.all([stationApi.list(), sopApi.listAllActive()]);
     stations.value = stRes.data;
-    templates.value = tplRes.data;
+    templates.value = tpls;
   } catch (e: unknown) {
     ElMessage.warning(parseErrorMsg(e, "加载工位或模板列表失败"));
   }
 }
 
 async function loadWorkorders() {
+  const seq = ++listSeq;
   loading.value = true;
+  listError.value = "";
   try {
     const params: Record<string, unknown> = { ...pagination.value };
     if (filters.value.sn) params.sn = filters.value.sn;
@@ -98,21 +92,62 @@ async function loadWorkorders() {
       params.end_date = filters.value.dateRange[1];
     }
     const { data } = await workorderApi.list(params as Parameters<typeof workorderApi.list>[0]);
+    if (seq !== listSeq) return;
     workorders.value = data.items;
     totalWorkorders.value = data.total;
+    lastSuccessAt.value = new Date().toLocaleString("zh-CN", { hour12: false });
+    if (selectedId.value && !data.items.some((item) => item.id === selectedId.value) && !detailWorkorder.value) {
+      leftNotice.value = "该工单已离开当前列表";
+    }
   } catch (e: unknown) {
-    ElMessage.error(parseErrorMsg(e, "加载工单列表失败"));
+    if (seq !== listSeq) return;
+    listError.value = parseErrorMsg(e, "加载工单列表失败");
+    workorders.value = [];
   } finally {
-    loading.value = false;
+    if (seq === listSeq) loading.value = false;
   }
 }
 
-function handleSearch() {
-  pagination.value.skip = 0;
-  loadWorkorders();
+async function openDetail(row: WorkOrderItem) {
+  selectedId.value = row.id;
+  detailWorkorder.value = row;
+  detailSteps.value = [];
+  detailLoading.value = true;
+  const seq = ++detailSeq;
+  try {
+    const [{ data: wo }, { data: steps }] = await Promise.all([workorderApi.get(row.id), workorderApi.steps(row.id)]);
+    if (seq !== detailSeq) return;
+    detailWorkorder.value = wo;
+    detailSteps.value = steps;
+  } catch (e: unknown) {
+    if (seq !== detailSeq) return;
+    ElMessage.error(parseErrorMsg(e, "加载工单详情失败"));
+  } finally {
+    if (seq === detailSeq) detailLoading.value = false;
+  }
+}
+
+function closeDetail() {
+  selectedId.value = null;
+  detailWorkorder.value = null;
+}
+
+function goBackToDashboard() {
+  const ctx = readReturnContext();
+  if (ctx?.source === "dashboard") {
+    saveReturnContext({ ...ctx, scrollTop: ctx.scrollTop });
+    void router.push("/");
+    return;
+  }
+  clearReturnContext();
 }
 
 async function handleExport() {
+  const unsupported: string[] = [];
+  if (filters.value.sn) unsupported.push("SN 筛选不会进入导出结果");
+  if (unsupported.length) {
+    ElMessage.warning(`导出范围说明：${unsupported.join("；")}。将按状态与日期导出。`);
+  }
   try {
     const params: Record<string, string | undefined> = {};
     if (filters.value.status) params.status = filters.value.status;
@@ -125,301 +160,265 @@ async function handleExport() {
   }
 }
 
-function handleReset() {
-  filters.value = { sn: "", status: "", dateRange: null };
-  pagination.value = { skip: 0, limit: 50 };
-  loadWorkorders();
+function validateSn(sn: string): boolean {
+  if (!isValidWorkorderSn(sn)) {
+    snError.value = WORKORDER_SN_ERROR;
+    return false;
+  }
+  snError.value = "";
+  return true;
 }
 
-const currentPage = computed(() => Math.floor(pagination.value.skip / pagination.value.limit) + 1);
-
-function prevPage() {
-  pagination.value.skip = Math.max(0, pagination.value.skip - pagination.value.limit);
-  loadWorkorders();
+function onSnEnter(event: KeyboardEvent) {
+  event.preventDefault();
 }
 
-function nextPage() {
-  pagination.value.skip += pagination.value.limit;
-  loadWorkorders();
-}
-
-async function handleCreate() {
-  if (!createForm.value.sn?.trim()) {
-    ElMessage.warning("请填写 SN");
+function goCreateReview() {
+  if (!createForm.value.station_id) {
+    ElMessage.warning("请选择工位");
     return;
   }
+  if (!createForm.value.sop_template_id) {
+    ElMessage.warning("请选择 SOP 模板");
+    return;
+  }
+  if (!validateSn(createForm.value.sn.trim())) return;
+  createStep.value = 2;
+}
+
+async function submitCreate() {
+  confirmBusy.value = true;
+  confirmSent.value = true;
   try {
     await workorderApi.create({
       sn: createForm.value.sn.trim(),
       station_id: createForm.value.station_id,
       sop_template_id: createForm.value.sop_template_id,
     });
-    ElMessage.success("工单已创建");
-    showCreateDialog.value = false;
-    createForm.value = { sn: "", station_id: undefined, sop_template_id: undefined };
-    loadWorkorders();
+    ElMessage.success("工单已创建。启动指令由现场页显式确认，本页不会追加 start。");
+    showCreate.value = false;
+    createStep.value = 1;
+    confirmOpen.value = false;
+    await loadWorkorders();
   } catch (e: unknown) {
-    ElMessage.error(parseErrorMsg(e, "创建失败"));
-  }
-}
-
-async function openDetail(row: WorkOrderItem) {
-  detailWorkorder.value = row;
-  detailSteps.value = [];
-  showDetailDialog.value = true;
-  detailLoading.value = true;
-  const reqId = ++detailReqId;
-  try {
-    const [{ data: wo }, { data: steps }] = await Promise.all([
-      workorderApi.get(row.id),
-      workorderApi.steps(row.id),
-    ]);
-    if (reqId !== detailReqId) return;
-    detailWorkorder.value = wo;
-    detailSteps.value = steps;
-  } catch (e: unknown) {
-    if (reqId !== detailReqId) return;
-    ElMessage.error(parseErrorMsg(e, "加载工单详情失败"));
-    showDetailDialog.value = false;
+    const status = (e as { response?: { status?: number } }).response?.status;
+    if (status === 409) {
+      ElMessage.error(parseErrorMsg(e, "该工位已有占用工单，请核对本机输入与实际占用原因"));
+    } else if ((e as { code?: string }).code === "ECONNABORTED") {
+      ElMessage.warning("结果未知，请核对本站工单");
+      await loadWorkorders();
+    } else {
+      ElMessage.error(parseErrorMsg(e, "创建失败"));
+    }
   } finally {
-    if (reqId === detailReqId) detailLoading.value = false;
+    confirmBusy.value = false;
   }
 }
 
-async function handleComplete(row: WorkOrderItem) {
+async function prepareComplete(row: WorkOrderItem) {
   try {
     const { data } = await workorderApi.releaseCheck(row.id);
     if (!data.eligible) {
-      await ElMessageBox.alert(data.reasons.join("；"), "尚未满足合格条件", { type: "warning" });
+      releaseReasons.value = data.reasons;
+      ElMessage.warning(data.reasons.join("；") || "尚未满足合格条件");
       return;
     }
-    await ElMessageBox.confirm(`工单 #${row.id}（${row.sn}）检查条件已通过，确认申请检验合格？`, "检验合格", {
-      type: "warning",
-    });
-    await workorderApi.complete(row.id);
-    ElMessage.success("工单检验合格");
-    loadWorkorders();
+    confirmKind.value = "complete";
+    confirmTarget.value = row;
+    confirmSent.value = false;
+    confirmOpen.value = true;
   } catch (e: unknown) {
-    if (e !== "cancel") ElMessage.error(parseErrorMsg(e, "操作失败"));
+    ElMessage.error(parseErrorMsg(e, "放行检查失败"));
   }
 }
 
-async function handleAbort(row: WorkOrderItem) {
+async function onConfirm(reason: string) {
+  const row = confirmTarget.value;
+  confirmBusy.value = true;
+  confirmSent.value = true;
   try {
-    const { value } = await ElMessageBox.prompt(
-      `异常终止工单 #${row.id}（${row.sn}）并保留检测记录。重测将使用新的运行编号。`,
-      "异常终止", { inputPlaceholder: "填写异常终止原因", inputValidator: (v) => Boolean(v?.trim().length >= 2) || "至少填写两个字" },
-    );
-    await workorderApi.abort(row.id, value.trim());
-    ElMessage.success("已异常终止，请确认工位停止后再开始重测");
+    if (confirmKind.value === "create") {
+      await submitCreate();
+      return;
+    }
+    if (!row) return;
+    if (confirmKind.value === "complete") await workorderApi.complete(row.id);
+    if (confirmKind.value === "abort") await workorderApi.abort(row.id, reason);
+    if (confirmKind.value === "delete") await workorderApi.delete(row.id);
+    ElMessage.success("操作已提交");
+    confirmOpen.value = false;
     await loadWorkorders();
   } catch (e: unknown) {
-    if (e !== "cancel" && e !== "close") ElMessage.error(parseErrorMsg(e, "异常终止失败"));
+    ElMessage.error(parseErrorMsg(e, "操作失败"));
+  } finally {
+    confirmBusy.value = false;
   }
 }
 
-async function handleDelete(row: WorkOrderItem) {
-  try {
-    await ElMessageBox.confirm(`确定删除工单 #${row.id}（${row.sn}）？此操作不可恢复。`, "确认删除", {
-      type: "warning",
-    });
-    await workorderApi.delete(row.id);
-    ElMessage.success("工单已删除");
-    loadWorkorders();
-  } catch (e: unknown) {
-    if (e !== "cancel") ElMessage.error(parseErrorMsg(e, "删除失败"));
+onMounted(async () => {
+  await loadStationsAndTemplates();
+  const ctx = readReturnContext();
+  if (ctx?.source === "dashboard") {
+    filters.value.status = ctx.status;
+    pagination.value.skip = ctx.skip;
+    pagination.value.limit = ctx.limit;
   }
-}
-
-onMounted(() => {
-  loadStationsAndTemplates();
-  loadWorkorders();
+  await loadWorkorders();
+  if (ctx?.workorderId) {
+    const found = workorders.value.find((item) => item.id === ctx.workorderId);
+    if (found) await openDetail(found);
+    else {
+      try {
+        const { data } = await workorderApi.get(ctx.workorderId);
+        await openDetail(data);
+        leftNotice.value = data.status !== "awaiting_review" ? "该工单已离开待复核列表" : "";
+      } catch {
+        leftNotice.value = "该工单已离开待复核列表";
+      }
+    }
+  }
 });
 </script>
 
 <template>
-  <div>
-    <div class="page-header">
-      <h2>工单管理</h2>
-      <div class="page-header-actions">
-        <el-button @click="handleExport">导出 Excel</el-button>
-        <el-button type="primary" @click="showCreateDialog = true">新建工单</el-button>
-      </div>
-    </div>
+  <PageShell title="工单管理" scope-label="授权工位范围内工单" :last-success-at="lastSuccessAt" :initial-loading="loading && workorders.length === 0" :refreshing="loading">
+    <template #actions>
+      <el-button v-if="readReturnContext()?.source === 'dashboard'" @click="goBackToDashboard">返回工作首页</el-button>
+      <el-button @click="handleExport">导出 Excel</el-button>
+      <el-button type="primary" @click="showCreate = true; createStep = 1">新建工单</el-button>
+    </template>
 
-    <el-card class="filter-card">
-      <el-form inline>
-        <el-form-item label="SN">
-          <el-input v-model="filters.sn" placeholder="模糊搜索" clearable style="width: 180px" />
-        </el-form-item>
-        <el-form-item label="状态">
-          <el-select v-model="filters.status" clearable placeholder="全部" style="width: 120px">
-            <el-option label="进行中" value="running" />
-            <el-option label="待检验/复核" value="awaiting_review" />
-            <el-option label="检验合格" value="done" />
-            <el-option label="已中止" value="aborted" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="开始时间">
-          <el-date-picker
-            v-model="filters.dateRange"
-            type="daterange"
-            range-separator="至"
-            start-placeholder="开始日期"
-            end-placeholder="结束日期"
-            value-format="YYYY-MM-DD"
-            style="width: 280px"
-          />
-        </el-form-item>
-        <el-form-item>
-          <el-button type="primary" @click="handleSearch">查询</el-button>
-          <el-button @click="handleReset">重置</el-button>
-        </el-form-item>
-      </el-form>
-    </el-card>
+    <p v-if="leftNotice" class="notice">{{ leftNotice }}</p>
 
-    <div class="data-table">
-      <el-table :data="workorders" v-loading="loading">
-        <el-table-column prop="id" label="ID" width="70" />
-        <el-table-column prop="sn" label="SN" min-width="120" show-overflow-tooltip />
-        <el-table-column prop="station_id" label="工位 ID" width="90" />
-        <el-table-column prop="status" label="状态" width="130">
-          <template #default="{ row }">
-            <el-tag :type="statusTagType(row.status)" size="small">{{ statusLabels[row.status] || row.status }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column prop="start_time" label="开始时间" width="170">
-          <template #default="{ row }">{{ formatDateTime(row.start_time) }}</template>
-        </el-table-column>
-        <el-table-column prop="end_time" label="结束时间" width="170">
-          <template #default="{ row }">{{ formatDateTime(row.end_time) }}</template>
-        </el-table-column>
-        <el-table-column label="操作" width="320" fixed="right">
-          <template #default="{ row }">
-            <el-button size="small" @click="openDetail(row)">详情</el-button>
-            <el-button v-if="['running', 'awaiting_review'].includes(row.status)" size="small" type="success" @click="handleComplete(row)">
-              检验合格
-            </el-button>
-            <el-button v-if="isAdmin && ['running', 'awaiting_review'].includes(row.status)" size="small" type="warning" @click="handleAbort(row)">异常终止</el-button>
-            <el-button size="small" type="danger" @click="handleDelete(row)">删除</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-    </div>
+    <FilterToolbar :active-count="activeFilterCount" @search="pagination.skip = 0; loadWorkorders()" @clear="filters = { sn: '', status: '', dateRange: null }; pagination.skip = 0; loadWorkorders()">
+      <el-input v-model="filters.sn" placeholder="SN 模糊搜索" clearable style="width: 180px" />
+      <el-select v-model="filters.status" clearable placeholder="状态" style="width: 150px">
+        <el-option label="进行中" value="running" />
+        <el-option label="待检验/复核" value="awaiting_review" />
+        <el-option label="检验合格" value="done" />
+        <el-option label="已中止" value="aborted" />
+      </el-select>
+    </FilterToolbar>
 
-    <div class="pagination-bar">
-      <el-button :disabled="pagination.skip === 0" @click="prevPage">上一页</el-button>
-      <span class="page-info">第 {{ currentPage }} 页</span>
-      <el-button :disabled="workorders.length < pagination.limit" @click="nextPage">下一页</el-button>
-    </div>
+    <MasterDetailLayout
+      :selected-key="selectedId"
+      :detail-title="detailWorkorder ? `工单 #${detailWorkorder.id}` : ''"
+      :detail-loading="detailLoading"
+      @close="closeDetail"
+    >
+      <template #list>
+        <p v-if="listError" class="notice">{{ listError }} <button type="button" @click="loadWorkorders">重试</button></p>
+        <table v-else class="wo-table">
+          <thead>
+            <tr><th>ID</th><th>SN</th><th>工位</th><th>状态</th><th>开始时间</th></tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="row in workorders"
+              :key="row.id"
+              :class="{ 'is-selected': selectedId === row.id }"
+              @click="openDetail(row)"
+            >
+              <td class="sop-mono">{{ row.id }}</td>
+              <td class="sop-mono">{{ row.sn }}</td>
+              <td>{{ row.station_code || row.station_id || "—" }}</td>
+              <td><StatusPill :kind="statusKind(row.status)" :label="statusLabels[row.status] || row.status" /></td>
+              <td>{{ formatDateTime(row.start_time) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </template>
+      <template #detail>
+        <template v-if="detailWorkorder">
+          <p>工单 ID：<span class="sop-mono">{{ detailWorkorder.id }}</span></p>
+          <p>工位：{{ detailWorkorder.station_code || detailWorkorder.station_id || "待核对" }}</p>
+          <p>完整 SN：<span class="sop-mono">{{ detailWorkorder.sn }}</span></p>
+          <p>运行标识：<span class="sop-mono">{{ detailWorkorder.run_id || "历史记录：未绑定" }}</span></p>
+          <StatusPill :kind="statusKind(detailWorkorder.status)" :label="statusLabels[detailWorkorder.status] || detailWorkorder.status" />
+          <el-tabs v-model="detailTab">
+            <el-tab-pane label="步骤记录" name="steps">
+              <ul>
+                <li v-for="step in detailSteps" :key="step.id">{{ step.step_index }} {{ step.step_name }} · {{ step.result }} · {{ step.confidence || "未获取" }}</li>
+              </ul>
+            </el-tab-pane>
+            <el-tab-pane label="物料" name="material">物料记录请在物料校验页按工单核对。</el-tab-pane>
+            <el-tab-pane label="完工检验" name="completion">完工检验请在完工检验页按工单核对。</el-tab-pane>
+            <el-tab-pane label="相关证据" name="evidence">证据请从报警或回放页按精确编号定位。</el-tab-pane>
+          </el-tabs>
+          <div class="detail-actions">
+            <el-button v-if="['running', 'awaiting_review'].includes(detailWorkorder.status)" type="success" @click="prepareComplete(detailWorkorder)">检验合格</el-button>
+            <el-button v-if="auth.isAdmin && ['running', 'awaiting_review'].includes(detailWorkorder.status)" type="warning" @click="confirmKind = 'abort'; confirmTarget = detailWorkorder; confirmOpen = true; confirmSent = false">异常终止</el-button>
+            <el-button v-if="auth.isAdmin" type="danger" @click="confirmKind = 'delete'; confirmTarget = detailWorkorder; confirmOpen = true; confirmSent = false">删除</el-button>
+          </div>
+        </template>
+      </template>
+    </MasterDetailLayout>
 
-    <!-- 新建 -->
-    <el-dialog v-model="showCreateDialog" title="新建工单" width="520px" destroy-on-close>
-      <el-form :model="createForm" label-width="110px">
-        <el-form-item label="SN" required>
-          <el-input v-model="createForm.sn" placeholder="产品序列号" />
-        </el-form-item>
-        <el-form-item label="工位">
-          <el-select
-            v-model="createForm.station_id"
-            clearable
-            placeholder="可选"
-            style="width: 100%"
-          >
-            <el-option
-              v-for="s in stations"
-              :key="s.id"
-              :label="`${s.name} (#${s.id})`"
-              :value="s.id"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="SOP 模板">
-          <el-select
-            v-model="createForm.sop_template_id"
-            clearable
-            placeholder="可选"
-            style="width: 100%"
-          >
-            <el-option
-              v-for="t in templates"
-              :key="t.id"
-              :label="`${t.name} v${t.version} (#${t.id})`"
-              :value="t.id"
-            />
-          </el-select>
-        </el-form-item>
-      </el-form>
+    <el-dialog v-model="showCreate" title="新建工单" width="520px" destroy-on-close>
+      <template v-if="createStep === 1">
+        <el-form label-width="110px">
+          <el-form-item label="产品 SN" required>
+            <el-input v-model="createForm.sn" placeholder="保留大小写与前导零" @keydown.enter="onSnEnter" />
+            <p v-if="snError" class="notice">{{ snError }}</p>
+          </el-form-item>
+          <el-form-item label="工位" required>
+            <el-select v-model="createForm.station_id" placeholder="必选" style="width: 100%">
+              <el-option v-for="s in stations" :key="s.id" :label="`${s.name} (#${s.id})`" :value="s.id" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="SOP 模板" required>
+            <el-select v-model="createForm.sop_template_id" filterable placeholder="必选" style="width: 100%">
+              <el-option v-for="t in templates" :key="t.id" :label="`${t.name} v${t.version}`" :value="t.id" />
+            </el-select>
+          </el-form-item>
+        </el-form>
+      </template>
+      <template v-else>
+        <p>目标工位：{{ stations.find((s) => s.id === createForm.station_id)?.name }}</p>
+        <p>完整 SN：<span class="sop-mono">{{ createForm.sn.trim() }}</span></p>
+        <p>模板：{{ templates.find((t) => t.id === createForm.sop_template_id)?.name }}</p>
+        <p>确认后仅创建工单，不会自动下发启动指令。</p>
+      </template>
       <template #footer>
-        <el-button @click="showCreateDialog = false">取消</el-button>
-        <el-button type="primary" @click="handleCreate">创建</el-button>
+        <el-button @click="showCreate = false">取消</el-button>
+        <el-button v-if="createStep === 1" type="primary" @click="goCreateReview">下一步核对</el-button>
+        <el-button v-else type="primary" @click="confirmKind = 'create'; confirmOpen = true; confirmSent = false">创建工单</el-button>
       </template>
     </el-dialog>
 
-    <!-- 详情 -->
-    <el-dialog
-      v-model="showDetailDialog"
-      title="工单详情"
-      width="800px"
-      destroy-on-close
-      @closed="detailWorkorder = null"
-    >
-      <div v-loading="detailLoading">
-        <template v-if="detailWorkorder">
-          <el-descriptions :column="2" border>
-            <el-descriptions-item label="SN">{{ detailWorkorder.sn }}</el-descriptions-item>
-            <el-descriptions-item label="状态">
-              <el-tag :type="statusTagType(detailWorkorder.status)" size="small">
-                {{ statusLabels[detailWorkorder.status] || detailWorkorder.status }}
-              </el-tag>
-            </el-descriptions-item>
-            <el-descriptions-item label="工位">
-              <span v-if="detailWorkorder.station_id != null">
-                {{ stationNameById.get(detailWorkorder.station_id) || "—" }}
-                (#{{ detailWorkorder.station_id }})
-              </span>
-              <span v-else>—</span>
-            </el-descriptions-item>
-            <el-descriptions-item label="SOP 模板 ID">
-              {{ detailWorkorder.sop_template_id ?? "—" }}
-            </el-descriptions-item>
-            <el-descriptions-item label="运行编号">{{ detailWorkorder.run_id || "历史记录：未绑定" }}</el-descriptions-item>
-            <el-descriptions-item label="开始时间">
-              {{ formatDateTime(detailWorkorder.start_time) }}
-            </el-descriptions-item>
-            <el-descriptions-item label="结束时间">
-              {{ formatDateTime(detailWorkorder.end_time) }}
-            </el-descriptions-item>
-          </el-descriptions>
-
-          <h4 style="margin: 16px 0 8px">步骤记录</h4>
-          <el-table :data="detailSteps" size="small" max-height="360">
-            <el-table-column prop="step_index" label="#" width="50" />
-            <el-table-column prop="step_name" label="步骤名" min-width="100" show-overflow-tooltip />
-            <el-table-column prop="result" label="结果" width="100">
-              <template #default="{ row: r }">
-                <el-tag :type="resultTagType(r.result)" size="small">{{ r.result }}</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column prop="confidence" label="置信度" width="90" />
-            <el-table-column prop="created_at" label="时间" width="160">
-              <template #default="{ row: r }">{{ formatDateTime(r.created_at) }}</template>
-            </el-table-column>
-            <el-table-column label="快照" width="88">
-              <template #default="{ row: r }">
-                <el-image
-                  v-if="r.snapshot_url"
-                  :src="r.snapshot_url"
-                  :preview-src-list="[r.snapshot_url]"
-                  fit="cover"
-                  style="width: 56px; height: 56px; border-radius: 4px"
-                />
-                <span v-else style="color: #999">—</span>
-              </template>
-            </el-table-column>
-          </el-table>
-        </template>
-      </div>
-    </el-dialog>
-  </div>
+    <ActionConfirmDialog
+      v-model="confirmOpen"
+      :title="confirmKind === 'complete' ? '确认检验合格' : confirmKind === 'abort' ? '确认异常终止' : confirmKind === 'delete' ? '确认删除工单' : '确认创建工单'"
+      :target="confirmTarget ? `工单 #${confirmTarget.id}` : createForm.sn"
+      :impact="confirmKind === 'abort' ? '终止后需现场核实设备是否停机，重测将使用新运行编号。' : '该操作会写入生产记录。'"
+      :require-reason="confirmKind === 'abort'"
+      :submitting="confirmBusy"
+      :request-sent="confirmSent"
+      @confirm="onConfirm"
+    />
+  </PageShell>
 </template>
+
+<style scoped>
+.wo-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.wo-table th,
+.wo-table td {
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--sop-border);
+  text-align: left;
+  font-size: 13px;
+}
+.wo-table tbody tr {
+  cursor: pointer;
+  height: 44px;
+}
+.wo-table tbody tr.is-selected {
+  background: var(--sop-primary-soft);
+  box-shadow: inset 3px 0 0 var(--sop-primary);
+}
+.notice { color: var(--sop-review); }
+.detail-actions { display: flex; gap: 8px; margin-top: 12px; }
+</style>

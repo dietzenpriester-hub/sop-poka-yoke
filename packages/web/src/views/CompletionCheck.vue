@@ -6,6 +6,10 @@ import { ElMessage } from "element-plus";
 import { completionCheckApi, type CompletionCheckItem, type CompletionCheckStats } from "@/api/completionCheck";
 import { parseErrorMsg } from "@/utils/httpError";
 import { formatDateTime } from "@/utils/date";
+import PageShell from "@/components/system/PageShell.vue";
+import MetricStrip from "@/components/system/MetricStrip.vue";
+import FilterToolbar from "@/components/system/FilterToolbar.vue";
+import DataPanel from "@/components/system/DataPanel.vue";
 
 const rows = ref<CompletionCheckItem[]>([]);
 const total = ref(0);
@@ -112,10 +116,7 @@ watch(() => route.query.view, (view) => {
 </script>
 
 <template>
-  <div>
-    <div class="page-header">
-      <h2>完工检验记录</h2>
-    </div>
+  <PageShell title="完工检验记录" scope-label="正式检验与眼镜旁路复核分栏">
 
     <el-tabs :model-value="route.query.view === 'shadow' ? 'shadow' : 'production'"
       @tab-change="router.replace({ query: $event === 'shadow' ? { view: 'shadow' } : {} })">
@@ -124,61 +125,32 @@ watch(() => route.query.view, (view) => {
     </el-tabs>
     <EyewearReviews v-if="route.query.view === 'shadow'" />
     <template v-else>
-    <el-row :gutter="16" style="margin-top: 16px">
-      <el-col :xs="12" :sm="6">
-        <el-card shadow="hover" class="stat-card">
-          <template #header>待人工复核</template>
-          <div class="stat-value" :style="{ color: '#e6a23c' }">{{ stats.review_count }}</div>
-        </el-card>
-      </el-col>
-      <el-col :xs="12" :sm="6">
-        <el-card shadow="hover" class="stat-card">
-          <template #header>检验总数</template>
-          <div class="stat-value" :style="{ color: '#409eff' }">{{ stats.total }}</div>
-        </el-card>
-      </el-col>
-      <el-col :xs="12" :sm="6">
-        <el-card shadow="hover" class="stat-card">
-          <template #header>PASS</template>
-          <div class="stat-value" :style="{ color: '#67c23a' }">{{ stats.pass_count }}</div>
-        </el-card>
-      </el-col>
-      <el-col :xs="12" :sm="6">
-        <el-card shadow="hover" class="stat-card">
-          <template #header>FAIL</template>
-          <div class="stat-value" :style="{ color: '#f56c6c' }">{{ stats.fail_count }}</div>
-        </el-card>
-      </el-col>
-      <el-col :xs="12" :sm="6">
-        <el-card shadow="hover" class="stat-card">
-          <template #header>通过率</template>
-          <div class="stat-value" :style="{ color: '#e6a23c' }">{{ stats.pass_rate }}%</div>
-        </el-card>
-      </el-col>
-    </el-row>
+    <MetricStrip
+      :items="[
+        { key: 'review', label: '待人工复核', value: String(stats.review_count), tone: 'review' },
+        { key: 'total', label: '检验总数', value: String(stats.total) },
+        { key: 'pass', label: 'PASS', value: String(stats.pass_count), tone: 'ok' },
+        { key: 'fail', label: 'FAIL', value: String(stats.fail_count), tone: 'ng' },
+        { key: 'rate', label: '通过率', value: `${stats.pass_rate}%` },
+      ]"
+    />
 
-    <el-card class="filter-card">
-      <el-form inline>
-        <el-form-item label="工单 ID">
-          <el-input-number v-model="filters.workorder_id" :min="1" controls-position="right" clearable placeholder="工单ID" style="width: 140px" />
-        </el-form-item>
-        <el-form-item label="结果">
-          <el-select v-model="filters.result" clearable placeholder="全部" style="width: 120px">
-            <el-option label="通过 (PASS)" value="PASS" />
-            <el-option label="不通过 (FAIL)" value="FAIL" />
-            <el-option label="返工 (REWORK)" value="REWORK" />
-            <el-option label="待人工复核 (REVIEW)" value="REVIEW" />
-          </el-select>
-        </el-form-item>
-        <el-form-item>
-          <el-button type="primary" @click="handleSearch">查询</el-button>
-          <el-button @click="handleReset">重置</el-button>
-        </el-form-item>
-      </el-form>
-    </el-card>
+    <FilterToolbar
+      :active-count="[filters.workorder_id, filters.result].filter(Boolean).length"
+      @search="handleSearch"
+      @clear="handleReset"
+    >
+      <el-input-number v-model="filters.workorder_id" :min="1" controls-position="right" clearable placeholder="工单 ID" class="filter-id" />
+      <el-select v-model="filters.result" clearable placeholder="结果" class="filter-result">
+        <el-option label="通过 (PASS)" value="PASS" />
+        <el-option label="不通过 (FAIL)" value="FAIL" />
+        <el-option label="返工 (REWORK)" value="REWORK" />
+        <el-option label="待人工复核 (REVIEW)" value="REVIEW" />
+      </el-select>
+    </FilterToolbar>
 
-    <div class="data-table">
-      <el-table :data="rows" v-loading="loading" style="margin-top: 16px">
+    <DataPanel title="完工检验明细" :loading="loading" :empty="!loading && rows.length === 0">
+      <el-table :data="rows">
       <el-table-column prop="id" label="ID" width="70" />
       <el-table-column prop="workorder_id" label="工单 ID" width="90" />
       <el-table-column prop="result" label="结果" width="100">
@@ -192,14 +164,14 @@ watch(() => route.query.view, (view) => {
       <el-table-column prop="defects" label="缺陷描述" min-width="180" show-overflow-tooltip />
       <el-table-column label="完工照片" width="90">
         <template #default="{ row }">
-          <el-image v-if="row.completion_photo_url" :src="row.completion_photo_url" :preview-src-list="[row.completion_photo_url]" fit="cover" style="width: 56px; height: 56px; border-radius: 4px" />
-          <span v-else style="color: #999">—</span>
+          <el-image v-if="row.completion_photo_url" :src="row.completion_photo_url" :preview-src-list="[row.completion_photo_url]" fit="cover" class="thumb" />
+          <span v-else class="muted">—</span>
         </template>
       </el-table-column>
       <el-table-column label="参考照片" width="90">
         <template #default="{ row }">
-          <el-image v-if="row.reference_photo_url" :src="row.reference_photo_url" :preview-src-list="[row.reference_photo_url]" fit="cover" style="width: 56px; height: 56px; border-radius: 4px" />
-          <span v-else style="color: #999">—</span>
+          <el-image v-if="row.reference_photo_url" :src="row.reference_photo_url" :preview-src-list="[row.reference_photo_url]" fit="cover" class="thumb" />
+          <span v-else class="muted">—</span>
         </template>
       </el-table-column>
       <el-table-column prop="checked_at" label="检验时间" width="170">
@@ -211,7 +183,7 @@ watch(() => route.query.view, (view) => {
         </template>
       </el-table-column>
     </el-table>
-    </div>
+    </DataPanel>
 
     <div class="pagination-bar">
       <el-pagination
@@ -242,13 +214,13 @@ watch(() => route.query.view, (view) => {
         <el-divider content-position="left">照片对比</el-divider>
         <el-row :gutter="16">
           <el-col :span="12">
-            <div style="text-align: center; margin-bottom: 8px; font-weight: bold">完工照片</div>
-            <el-image v-if="detailItem.completion_photo_url" :src="detailItem.completion_photo_url" :preview-src-list="[detailItem.completion_photo_url]" fit="contain" style="width: 100%; max-height: 300px; border: 1px solid #eee; border-radius: 8px" />
+            <div class="photo-title">完工照片</div>
+            <el-image v-if="detailItem.completion_photo_url" :src="detailItem.completion_photo_url" :preview-src-list="[detailItem.completion_photo_url]" fit="contain" class="photo-preview" />
             <el-empty v-else description="无完工照片" :image-size="60" />
           </el-col>
           <el-col :span="12">
-            <div style="text-align: center; margin-bottom: 8px; font-weight: bold">参考照片</div>
-            <el-image v-if="detailItem.reference_photo_url" :src="detailItem.reference_photo_url" :preview-src-list="[detailItem.reference_photo_url]" fit="contain" style="width: 100%; max-height: 300px; border: 1px solid #eee; border-radius: 8px" />
+            <div class="photo-title">参考照片</div>
+            <el-image v-if="detailItem.reference_photo_url" :src="detailItem.reference_photo_url" :preview-src-list="[detailItem.reference_photo_url]" fit="contain" class="photo-preview" />
             <el-empty v-else description="无参考照片" :image-size="60" />
           </el-col>
         </el-row>
@@ -270,5 +242,14 @@ watch(() => route.query.view, (view) => {
       </template>
     </el-dialog>
     </template>
-  </div>
+  </PageShell>
 </template>
+
+<style scoped>
+.filter-id { width: 140px; }
+.filter-result { width: 180px; }
+.thumb { width: 56px; height: 56px; border-radius: 4px; }
+.muted { color: var(--sop-text-muted); }
+.photo-title { text-align: center; margin-bottom: 8px; font-weight: 600; }
+.photo-preview { width: 100%; max-height: 300px; border: 1px solid var(--sop-border); border-radius: 8px; }
+</style>

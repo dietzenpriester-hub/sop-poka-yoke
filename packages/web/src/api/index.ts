@@ -1,34 +1,47 @@
-import axios, { type AxiosInstance } from "axios";
+import axios, { type AxiosInstance, type InternalAxiosRequestConfig } from "axios";
 import {
   STORAGE_TOKEN_KEY,
-  LOGIN_PATH,
   API_TIMEOUT_MS,
   UPLOAD_TIMEOUT_MS,
 } from "@/utils/constants";
+import { getAuthSessionSeq, isCurrentSession } from "@/utils/session";
 
-function clearSession() {
-  sessionStorage.removeItem(STORAGE_TOKEN_KEY);
-  if (!window.location.pathname.startsWith(LOGIN_PATH)) {
-    window.location.href = LOGIN_PATH;
-  }
+type SessionAwareConfig = InternalAxiosRequestConfig & { authSessionSeq?: number };
+
+let unauthorizedHandler: ((seq: number) => void) | null = null;
+
+export function setUnauthorizedHandler(handler: (seq: number) => void): void {
+  unauthorizedHandler = handler;
 }
 
 function attachInterceptors(instance: AxiosInstance): void {
   instance.interceptors.request.use((config) => {
+    const next = config as SessionAwareConfig;
+    next.authSessionSeq = getAuthSessionSeq();
     const token = sessionStorage.getItem(STORAGE_TOKEN_KEY);
     if (token) {
-      config.headers.Authorization = `Bearer ${token}`;
+      next.headers.Authorization = `Bearer ${token}`;
     }
-    return config;
+    return next;
   });
 
   instance.interceptors.response.use(
-    (response) => response,
-    (error) => {
-      if (error.response?.status === 401) {
-        clearSession();
+    (response) => {
+      const seq = (response.config as SessionAwareConfig).authSessionSeq ?? getAuthSessionSeq();
+      if (!isCurrentSession(seq)) {
+        return Promise.reject(new axios.CanceledError("stale-session"));
       }
-      if (import.meta.env.DEV) {
+      return response;
+    },
+    (error) => {
+      const seq = (error.config as SessionAwareConfig | undefined)?.authSessionSeq ?? getAuthSessionSeq();
+      if (!isCurrentSession(seq)) {
+        return Promise.reject(error);
+      }
+      if (error.response?.status === 401) {
+        unauthorizedHandler?.(seq);
+      }
+      if (import.meta.env.DEV && error.code !== "ERR_CANCELED") {
         console.error("API Error:", error.response?.status, error.config?.url);
       }
       return Promise.reject(error);

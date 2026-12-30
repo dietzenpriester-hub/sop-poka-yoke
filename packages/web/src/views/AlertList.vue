@@ -1,17 +1,23 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { alertApi, type AlertCodeItem, type AlertItem, type AlertStats } from "@/api/alert";
 import { parseErrorMsg } from "@/utils/httpError";
 import { formatDateTime } from "@/utils/date";
 import { severityTagType } from "@/utils/severity";
 import { downloadExcel } from "@/utils/export";
+import PageShell from "@/components/system/PageShell.vue";
+import MasterDetailLayout from "@/components/system/MasterDetailLayout.vue";
+import MetricStrip from "@/components/system/MetricStrip.vue";
+import FilterToolbar from "@/components/system/FilterToolbar.vue";
+import { usePolling } from "@/composables/usePolling";
 
 const alerts = ref<AlertItem[]>([]);
 const stats = ref<AlertStats>({ total: 0, unacknowledged: 0, by_severity: {} });
 const alertCodes = ref<AlertCodeItem[]>([]);
 const loading = ref(false);
 const selectedIds = ref<number[]>([]);
+const selectedAlert = ref<AlertItem | null>(null);
 
 const filters = ref({
   severity: "",
@@ -20,11 +26,14 @@ const filters = ref({
 });
 const pagination = ref({ skip: 0, limit: 50 });
 
-let refreshTimer: ReturnType<typeof setInterval> | null = null;
 let alertReqId = 0;
 
-async function loadAlerts() {
-  loading.value = true;
+const activeFilterCount = computed(() =>
+  [filters.value.severity, filters.value.alert_type, filters.value.acknowledged].filter(Boolean).length,
+);
+
+async function loadAlerts(silent = false) {
+  if (!silent) loading.value = true;
   const reqId = ++alertReqId;
   try {
     const params: Record<string, unknown> = { ...pagination.value };
@@ -38,7 +47,7 @@ async function loadAlerts() {
     if (reqId !== alertReqId) return;
     ElMessage.error(parseErrorMsg(e, "加载报警列表失败"));
   } finally {
-    if (reqId === alertReqId) loading.value = false;
+    if (reqId === alertReqId && !silent) loading.value = false;
   }
 }
 
@@ -72,6 +81,12 @@ async function handleAcknowledge(id: number) {
 }
 
 async function handleExport() {
+  const unsupported: string[] = [];
+  if (filters.value.alert_type) unsupported.push("报警类型筛选不会进入导出结果");
+  if (filters.value.acknowledged) unsupported.push("确认状态筛选不会进入导出结果");
+  if (unsupported.length) {
+    ElMessage.warning(`导出范围说明：已生效范围为严重度；${unsupported.join("；")}。`);
+  }
   try {
     const params: Record<string, string | undefined> = {};
     if (filters.value.severity) params.severity = filters.value.severity;
@@ -93,8 +108,10 @@ async function handleBatchAcknowledge() {
       "批量确认",
       { type: "warning" }
     );
-    await alertApi.batchAcknowledge(selectedIds.value);
-    ElMessage.success(`已确认 ${selectedIds.value.length} 条`);
+    const { data } = await alertApi.batchAcknowledge(selectedIds.value);
+    const ok = data.acknowledged_ids?.length ?? 0;
+    const missed = selectedIds.value.length - ok;
+    ElMessage.success(missed > 0 ? `已确认 ${ok} 条，${missed} 条需刷新核对` : `已确认 ${ok} 条`);
     selectedIds.value = [];
     loadAlerts();
     loadStats();
@@ -109,120 +126,102 @@ function handleSelectionChange(rows: AlertItem[]) {
 
 function handleSearch() {
   pagination.value.skip = 0;
+  selectedIds.value = [];
+  selectedAlert.value = null;
   loadAlerts();
 }
 
 function handleReset() {
   filters.value = { severity: "", alert_type: "", acknowledged: "" };
   pagination.value = { skip: 0, limit: 50 };
+  selectedIds.value = [];
+  selectedAlert.value = null;
   loadAlerts();
 }
 
-onMounted(() => {
-  loadAlerts();
-  loadStats();
-  loadAlertCodes();
-  refreshTimer = setInterval(() => {
-    loadAlerts();
-    loadStats();
-  }, 15000);
-});
+function openDetail(row: AlertItem) {
+  selectedAlert.value = row;
+}
 
-onUnmounted(() => {
-  if (refreshTimer) {
-    clearInterval(refreshTimer);
-    refreshTimer = null;
-  }
+function changePage(nextSkip: number) {
+  pagination.value.skip = nextSkip;
+  selectedIds.value = [];
+  selectedAlert.value = null;
+  loadAlerts();
+}
+
+const polling = usePolling(async () => {
+  await Promise.all([loadAlerts(true), loadStats()]);
+}, 15000, { immediate: false });
+
+onMounted(() => {
+  void loadAlerts();
+  void loadStats();
+  void loadAlertCodes();
 });
 </script>
 
 <template>
-  <div>
-    <div style="display: flex; justify-content: space-between; align-items: center">
-      <h2>报警管理</h2>
-      <div>
-        <el-button type="primary" @click="loadAlerts" :loading="loading">刷新</el-button>
-        <el-button @click="handleExport">导出 Excel</el-button>
-        <el-button type="warning" @click="handleBatchAcknowledge" :disabled="selectedIds.length === 0">
-          批量确认 ({{ selectedIds.length }})
-        </el-button>
-      </div>
-    </div>
+  <PageShell
+    title="报警管理"
+    scope-label="查看详情不会自动确认；确认报警不解除质量联锁"
+    :last-success-at="polling.lastSuccessAt.value"
+    :refreshing="polling.refreshing.value"
+  >
+    <template #actions>
+      <el-button type="primary" @click="loadAlerts()" :loading="loading">刷新</el-button>
+      <el-button @click="handleExport">导出 Excel</el-button>
+      <el-button type="warning" @click="handleBatchAcknowledge" :disabled="selectedIds.length === 0">
+        批量确认 ({{ selectedIds.length }})
+      </el-button>
+    </template>
+    <MetricStrip
+      :items="[
+        { key: 'total', label: '报警总数', value: String(stats.total) },
+        { key: 'unack', label: '未确认报警（不含搁置）', value: String(stats.unacknowledged), tone: 'ng' },
+        { key: 'error', label: 'ERROR', value: String((stats.by_severity?.ERROR || 0) + (stats.by_severity?.CRITICAL || 0)), tone: 'ng' },
+        { key: 'warn', label: 'WARN', value: String(stats.by_severity?.WARN || 0), tone: 'review' },
+      ]"
+    />
 
-    <!-- 统计卡片 -->
-    <el-row :gutter="16" style="margin-top: 16px">
-      <el-col :xs="12" :sm="6">
-        <el-card shadow="hover">
-          <template #header>报警总数</template>
-          <div style="font-size: 28px; font-weight: bold; color: #409eff">{{ stats.total }}</div>
-        </el-card>
-      </el-col>
-      <el-col :xs="12" :sm="6">
-        <el-card shadow="hover">
-          <template #header>
-            <el-badge :value="stats.unacknowledged" :hidden="stats.unacknowledged === 0" type="danger">
-              未确认
-            </el-badge>
-          </template>
-          <div style="font-size: 28px; font-weight: bold; color: #f56c6c">{{ stats.unacknowledged }}</div>
-        </el-card>
-      </el-col>
-      <el-col :xs="12" :sm="6">
-        <el-card shadow="hover">
-          <template #header>ERROR</template>
-          <div style="font-size: 28px; font-weight: bold; color: #f56c6c">
-            {{ (stats.by_severity?.ERROR || 0) + (stats.by_severity?.CRITICAL || 0) }}
-          </div>
-        </el-card>
-      </el-col>
-      <el-col :xs="12" :sm="6">
-        <el-card shadow="hover">
-          <template #header>WARN</template>
-          <div style="font-size: 28px; font-weight: bold; color: #e6a23c">{{ stats.by_severity?.WARN || 0 }}</div>
-        </el-card>
-      </el-col>
-    </el-row>
+    <FilterToolbar :active-count="activeFilterCount" @search="handleSearch" @clear="handleReset">
+      <el-form-item label="严重度">
+        <el-select v-model="filters.severity" clearable placeholder="全部" class="filter-select">
+          <el-option label="CRITICAL" value="CRITICAL" />
+          <el-option label="ERROR" value="ERROR" />
+          <el-option label="WARN" value="WARN" />
+          <el-option label="INFO" value="INFO" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="报警类型">
+        <el-select v-model="filters.alert_type" clearable placeholder="全部" class="filter-select-wide">
+          <el-option
+            v-for="item in alertCodes"
+            :key="item.code"
+            :label="`${item.code} ${item.description}`"
+            :value="item.code"
+          />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="状态">
+        <el-select v-model="filters.acknowledged" clearable placeholder="全部" class="filter-select">
+          <el-option label="未确认" value="0" />
+          <el-option label="已确认" value="1" />
+        </el-select>
+      </el-form-item>
+    </FilterToolbar>
 
-    <!-- 筛选 -->
-    <el-card style="margin-top: 16px">
-      <el-form inline>
-        <el-form-item label="严重度">
-          <el-select v-model="filters.severity" clearable placeholder="全部" style="width: 120px">
-            <el-option label="CRITICAL" value="CRITICAL" />
-            <el-option label="ERROR" value="ERROR" />
-            <el-option label="WARN" value="WARN" />
-            <el-option label="INFO" value="INFO" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="报警类型">
-          <el-select v-model="filters.alert_type" clearable placeholder="全部" style="width: 200px">
-            <el-option
-              v-for="item in alertCodes"
-              :key="item.code"
-              :label="`${item.code} ${item.description}`"
-              :value="item.code"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="状态">
-          <el-select v-model="filters.acknowledged" clearable placeholder="全部" style="width: 120px">
-            <el-option label="未确认" value="0" />
-            <el-option label="已确认" value="1" />
-          </el-select>
-        </el-form-item>
-        <el-form-item>
-          <el-button type="primary" @click="handleSearch">查询</el-button>
-          <el-button @click="handleReset">重置</el-button>
-        </el-form-item>
-      </el-form>
-    </el-card>
-
-    <!-- 报警列表 -->
-    <div class="data-table">
+    <MasterDetailLayout
+      :selected-key="selectedAlert?.id ?? null"
+      :detail-title="selectedAlert ? `报警 #${selectedAlert.id}` : ''"
+      @close="selectedAlert = null"
+    >
+      <template #list>
       <el-table
         :data="alerts"
         v-loading="loading"
         @selection-change="handleSelectionChange"
+        @row-click="openDetail"
         row-key="id"
       >
         <el-table-column type="selection" width="40" />
@@ -252,7 +251,7 @@ onUnmounted(() => {
               v-if="row.acknowledged === '0'"
               type="primary"
               size="small"
-              @click="handleAcknowledge(row.id)"
+              @click.stop="handleAcknowledge(row.id)"
             >
               确认
             </el-button>
@@ -260,19 +259,37 @@ onUnmounted(() => {
           </template>
         </el-table-column>
       </el-table>
-    </div>
+      </template>
+      <template #detail>
+        <template v-if="selectedAlert">
+          <p>报警 #{{ selectedAlert.id }}</p>
+          <p>{{ selectedAlert.message }}</p>
+          <p>查看详情不会触发确认。</p>
+          <router-link :to="`/replay?alert=${selectedAlert.id}`">查找 alert-{{ selectedAlert.id }} 录像</router-link>
+        </template>
+      </template>
+    </MasterDetailLayout>
 
-    <!-- 分页 -->
     <div class="pagination-bar">
-      <el-button :disabled="pagination.skip === 0" @click="pagination.skip = Math.max(0, pagination.skip - pagination.limit); loadAlerts()">
+      <el-button :disabled="pagination.skip === 0" @click="changePage(Math.max(0, pagination.skip - pagination.limit))">
         上一页
       </el-button>
       <span class="page-info">
         第 {{ Math.floor(pagination.skip / pagination.limit) + 1 }} 页
       </span>
-      <el-button :disabled="alerts.length < pagination.limit" @click="pagination.skip += pagination.limit; loadAlerts()">
+      <el-button :disabled="alerts.length < pagination.limit" @click="changePage(pagination.skip + pagination.limit)">
         下一页
       </el-button>
     </div>
-  </div>
+  </PageShell>
 </template>
+
+<style scoped>
+.filter-select {
+  width: 120px;
+}
+
+.filter-select-wide {
+  width: 200px;
+}
+</style>
